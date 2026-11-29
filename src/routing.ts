@@ -264,6 +264,30 @@ export function pickMirrorOwner(
 }
 
 /**
+ * Which LIVE session a reply / button tap / reaction on a bot message belongs
+ * to. The recorded sid wins while it is alive. When it is gone (the console
+ * was restarted: a new server process registers under a fresh sid with no
+ * `prev`), fall back to the Claude conversation id stored with the message —
+ * `--continue` keeps it — but only when exactly ONE live session on the topic
+ * carries it; zero or several (two consoles resumed from one conversation)
+ * yield undefined and the message fans out as before. Pure.
+ */
+export function pickReplyOwner(
+  rec: { sessionId?: string; claudeSessionId?: string },
+  live: { sid: string; topicId: number; claudeSessionId?: string }[],
+  topicId?: number,
+): string | undefined {
+  if (rec.sessionId && live.some((x) => x.sid === rec.sessionId)) return rec.sessionId;
+  if (!rec.claudeSessionId) return undefined;
+  const same = live.filter(
+    (x) =>
+      x.claudeSessionId === rec.claudeSessionId &&
+      (topicId === undefined || x.topicId === topicId),
+  );
+  return same.length === 1 ? same[0]!.sid : undefined;
+}
+
+/**
  * Split alive consoles into BOOTING (young — still starting up, about to
  * register: a spawn would duplicate the conversation, so autostart waits) and
  * ZOMBIES (old and still unregistered — deaf/wedged, not recovering: must be

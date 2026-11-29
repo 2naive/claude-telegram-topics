@@ -23,6 +23,17 @@ describe("sent store", () => {
     expect(sent.topicForSentMessage(20)).toBe(5); // record itself survives
   });
 
+  test("keeps the sender's Claude conversation id across a flush/load", () => {
+    sent.loadSent();
+    sent.trackSent(25, { topicId: 3, sessionId: "s", claudeSessionId: "conv-A" });
+    sent.trackSent(26, { topicId: 3, sessionId: "s" });
+    sent.flushSent();
+    sent.loadSent();
+    expect(sent.claudeSessionForSentMessage(25)).toBe("conv-A");
+    expect(sent.claudeSessionForSentMessage(26)).toBeUndefined();
+    expect(sent.sessionForSentMessage(26)).toBe("s");
+  });
+
   test("remapSentSessions moves ownership to the re-registered id", () => {
     sent.loadSent();
     sent.trackSent(30, { topicId: 1, sessionId: "old" });

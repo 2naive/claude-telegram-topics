@@ -17,6 +17,10 @@ import { SENT_FILE } from "./config.ts";
 export type SentRecord = {
   topicId: number;
   sessionId: string;
+  /** The sender's Claude conversation id. Unlike `sessionId` (minted per
+   * server process) it survives a console restart with `--continue`, so a
+   * reply still finds its console after the owning sid is gone. */
+  claudeSessionId?: string;
   options?: string[];
   at: number;
 };
@@ -87,6 +91,8 @@ function isRecord(v: unknown): v is SentRecord {
     typeof v === "object" &&
     typeof (v as SentRecord).topicId === "number" &&
     typeof (v as SentRecord).sessionId === "string" &&
+    ((v as SentRecord).claudeSessionId === undefined ||
+      typeof (v as SentRecord).claudeSessionId === "string") &&
     ((v as SentRecord).options === undefined ||
       (Array.isArray((v as SentRecord).options) &&
         (v as SentRecord).options!.every((o) => typeof o === "string")))
@@ -120,9 +126,13 @@ export function loadSent(): void {
 
 export function trackSent(
   messageId: number,
-  rec: { topicId: number; sessionId: string; options?: string[] },
+  rec: { topicId: number; sessionId: string; claudeSessionId?: string; options?: string[] },
 ): void {
-  sent.set(messageId, { ...rec, at: Date.now() });
+  // Drop undefined optionals so they don't serialize as noise.
+  const clean: SentRecord = { topicId: rec.topicId, sessionId: rec.sessionId, at: Date.now() };
+  if (rec.claudeSessionId) clean.claudeSessionId = rec.claudeSessionId;
+  if (rec.options) clean.options = rec.options;
+  sent.set(messageId, clean);
   if (sent.size > SENT_LIMIT) {
     const drop = sent.size - SENT_LIMIT / 2;
     let i = 0;
@@ -140,6 +150,10 @@ export function topicForSentMessage(messageId: number): number | undefined {
 
 export function sessionForSentMessage(messageId: number): string | undefined {
   return sent.get(messageId)?.sessionId;
+}
+
+export function claudeSessionForSentMessage(messageId: number): string | undefined {
+  return sent.get(messageId)?.claudeSessionId;
 }
 
 /** Read a message's button labels WITHOUT consuming them — used by /edit to

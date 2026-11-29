@@ -3,6 +3,7 @@ import {
   isNewerVersion,
   planRescue,
   pickMirrorOwner,
+  pickReplyOwner,
   partitionConsoles,
   isServiceMessage,
   inboundAttachment,
@@ -712,5 +713,50 @@ describe("richMessageToText (incoming native rich message → plain text)", () =
     expect(richMessageToText({})).toBe("");
     expect(richMessageToText({ blocks: [] })).toBe("");
     expect(richMessageToText({ blocks: [{ type: "divider" }, { type: "unknown_future" }] })).toBe("---");
+  });
+});
+
+describe("pickReplyOwner (reply routing across a console restart, 0.22.2)", () => {
+  const live = (sid: string, topicId: number, cid?: string) => ({
+    sid,
+    topicId,
+    claudeSessionId: cid,
+  });
+
+  test("the recorded sid wins while it is alive", () => {
+    const sessions = [live("s1", 31, "conv-A"), live("s2", 31, "conv-B")];
+    expect(pickReplyOwner({ sessionId: "s1", claudeSessionId: "conv-B" }, sessions, 31)).toBe("s1");
+  });
+
+  test("a restarted console is found by its Claude conversation id", () => {
+    // Live incident 2026-11-29: both consoles restarted, fresh sids, no prev —
+    // a reply to a pre-restart answer fanned out to both.
+    const sessions = [live("new1", 31, "conv-A"), live("new2", 31, "conv-B")];
+    expect(pickReplyOwner({ sessionId: "dead", claudeSessionId: "conv-B" }, sessions, 31)).toBe(
+      "new2",
+    );
+  });
+
+  test("no conversation id on the record (pre-0.22.2 message) fans out", () => {
+    const sessions = [live("new1", 31, "conv-A")];
+    expect(pickReplyOwner({ sessionId: "dead" }, sessions, 31)).toBeUndefined();
+  });
+
+  test("an untracked message fans out", () => {
+    expect(pickReplyOwner({}, [live("s1", 31, "conv-A")], undefined)).toBeUndefined();
+  });
+
+  test("two live consoles on one conversation stay ambiguous (fan out)", () => {
+    const sessions = [live("new1", 31, "conv-A"), live("new2", 31, "conv-A")];
+    expect(
+      pickReplyOwner({ sessionId: "dead", claudeSessionId: "conv-A" }, sessions, 31),
+    ).toBeUndefined();
+  });
+
+  test("a match on another topic does not capture the reply", () => {
+    const sessions = [live("other", 99, "conv-A")];
+    expect(
+      pickReplyOwner({ sessionId: "dead", claudeSessionId: "conv-A" }, sessions, 31),
+    ).toBeUndefined();
   });
 });

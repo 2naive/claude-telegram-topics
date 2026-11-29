@@ -44,6 +44,7 @@ import {
   parseCallback,
   planRescue,
   pickMirrorOwner,
+  pickReplyOwner,
   partitionConsoles,
   isServiceMessage,
   inboundAttachment,
@@ -69,6 +70,7 @@ import {
   peekOptions,
   remapSentSessions,
   sessionForSentMessage,
+  claudeSessionForSentMessage,
   takeOptions,
   topicForSentMessage,
   trackSent,
@@ -1175,7 +1177,17 @@ function initBot(): void {
     const owner = m.reply_to_message
       ? ownerSession(m.reply_to_message.message_id)
       : undefined;
-    log("inbound.message", { mid: m.message_id, topic: topicId, owner: owner ?? "fan" });
+    log("inbound.message", {
+      mid: m.message_id,
+      topic: topicId,
+      owner: owner ?? "fan",
+      // Which message was replied to and who was recorded as its owner — so a
+      // fanned-out reply can be explained from the log alone.
+      replyTo: m.reply_to_message?.message_id,
+      replyOwner: m.reply_to_message
+        ? sessionForSentMessage(m.reply_to_message.message_id) ?? "untracked"
+        : undefined,
+    });
     if (owner) deliverToSession(owner, inbound);
     else deliver(topicId, inbound);
     // Acknowledge routed delivery; the no-session case posts its own notice.
@@ -1322,11 +1334,23 @@ function initBot(): void {
 
 // The live session that owns a message, if it still exists. After a hand-off
 // the persisted owner id is stale until that client re-registers (with prev,
-// which remaps ownership) — the sessions.has() guard degrades to topic fan-out
-// in that window instead of routing into a dead queue.
+// which remaps ownership). A RESTARTED console never sends prev (new process,
+// fresh sid) — there the Claude conversation id stored with the message finds
+// it again (pickReplyOwner). No live match degrades to topic fan-out instead
+// of routing into a dead queue.
 function ownerSession(messageId: number): string | undefined {
-  const sid = sessionForSentMessage(messageId);
-  return sid && sessions.has(sid) ? sid : undefined;
+  return pickReplyOwner(
+    {
+      sessionId: sessionForSentMessage(messageId),
+      claudeSessionId: claudeSessionForSentMessage(messageId),
+    },
+    [...sessions.values()].map((x) => ({
+      sid: x.id,
+      topicId: x.topicId,
+      claudeSessionId: x.claudeSessionId,
+    })),
+    topicForSentMessage(messageId),
+  );
 }
 
 // --- Permission relay (opt-in `claude/channel/permission`) ---
@@ -1671,7 +1695,11 @@ async function mirrorToTopic(
   const ownerSid = mirrorOwnerSid(topicId, claudeSessionId);
   const track = (messageId: number): void => {
     if (ownerSid && topicId !== undefined) {
-      trackSent(messageId, { topicId, sessionId: ownerSid });
+      trackSent(messageId, {
+        topicId,
+        sessionId: ownerSid,
+        claudeSessionId: sessions.get(ownerSid)?.claudeSessionId,
+      });
     }
   };
 
@@ -1782,6 +1810,7 @@ async function sendText(s: Session, text: string, options?: string[]): Promise<n
     trackSent(richId, {
       topicId: s.topicId,
       sessionId: s.id,
+      claudeSessionId: s.claudeSessionId,
       options: options?.length ? options : undefined,
     });
     return richId;
@@ -1824,6 +1853,7 @@ async function sendText(s: Session, text: string, options?: string[]): Promise<n
     trackSent(msgId, {
       topicId: s.topicId,
       sessionId: s.id,
+      claudeSessionId: s.claudeSessionId,
       options: last && options?.length ? options : undefined,
     });
     ids.push(msgId);
@@ -1845,7 +1875,11 @@ async function sendFile(s: Session, path: string, caption: string): Promise<numb
       : await bot.api.sendDocument(GROUP_CHAT_ID, new InputFile(path), opts);
     return sent.message_id;
   });
-  trackSent(msgId, { topicId: s.topicId, sessionId: s.id });
+  trackSent(msgId, {
+    topicId: s.topicId,
+    sessionId: s.id,
+    claudeSessionId: s.claudeSessionId,
+  });
   return msgId;
 }
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.22.2 — 2026-11-29
+
+- **A reply finds its console again after the console was restarted.** Message
+  ownership was keyed only by the session id the leader mints per server
+  process. Restarting a console (new process, `--continue`) registers a fresh
+  id with no `prev`, so every message it had sent before pointed at a dead id
+  and a reply to one fanned out to all consoles on the topic (live: two
+  restarted consoles both received a reply meant for one). Each sent message
+  now also records the sender's Claude conversation id, which `--continue`
+  keeps; when the recorded session id is gone, the reply (and a button tap or
+  reaction) goes to the one live session on that topic with the same
+  conversation id. Zero or several matches still fan out. Messages sent before
+  this version carry no conversation id and keep the old behaviour.
+- `inbound.message` in `leader.log` now records `replyTo` and `replyOwner`, so
+  a fanned-out reply can be explained from the log.
+
 ## 0.22.1 — 2026-11-26
 
 - **`/fg` no longer hides the terminal window.** Since 0.21.1 the helper
