@@ -56,7 +56,8 @@ plugin is single-session and has no per-project threads. This fork fixes both:
 You need ([details](#getting-the-bot-token-and-group-id)):
 
 - [Bun](https://bun.sh) on the `PATH` Claude Code runs in (the bridge runs on
-  it; the first launch runs `bun install` once, so it needs network access).
+  it; the first launch after an install or upgrade runs `bun install`, so it needs
+  network access; later launches touch no network for dependencies).
 - A Telegram **bot** token ([@BotFather](https://t.me/BotFather) → `/newbot`) —
   use a **dedicated** bot: sharing a token with another integration causes a
   persistent `409 Conflict`.

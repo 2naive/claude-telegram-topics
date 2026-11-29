@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.22.3 — 2026-11-29
+
+- **A console start no longer contacts the npm registry.** The launch line ran
+  `bun install` unconditionally, so every start opened a burst of connections
+  to `registry.npmjs.org` (256 in one minute in a firewall log) only to find
+  nothing to do — a network dependency and a start delay on each launch, and a
+  chance to pull a changed package. The launch line now runs
+  `scripts/ensure-deps.ts`, which installs only when `node_modules` is
+  missing or the lockfile / declared dependencies differ from the stamp left
+  by the last successful install (`node_modules/.deps-stamp`). The first start
+  after an install or upgrade still installs once and needs network access.
+  The installer's output goes to stderr, keeping stdout for the MCP protocol.
+
 ## 0.22.2 — 2026-11-29
 
 - **A reply finds its console again after the console was restarted.** Message
