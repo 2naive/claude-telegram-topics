@@ -37,6 +37,7 @@ import {
   topicName,
 } from "./topics.ts";
 import { normalizePath } from "./paths.ts";
+import { createActivityTracker } from "./activity.ts";
 import { channelAllowlistState } from "./allowlist.ts";
 import {
   isNewerVersion,
@@ -518,37 +519,18 @@ const topicStatusNow = new Map<number, string>();
 // heartbeat); 2 min tripped mid-turn and flipped a busy topic to 🟢 before its
 // reply landed. 15 min never trips on real work; a genuine hang clears within it.
 const ACTIVITY_TTL_MS = 900_000;
-const activity = new Map<string, { state: "working" | "idle"; until: number }>();
-const activityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// State + expiry live in src/activity.ts (timer-only, no wall clock).
+const activityTracker = createActivityTracker({
+  ttlMs: ACTIVITY_TTL_MS,
+  onChange: (project) => refreshTopicStatus(project),
+});
 
 function activeWorking(project: string): boolean {
-  const a = activity.get(project);
-  return !!a && a.state === "working" && Date.now() < a.until;
+  return activityTracker.isWorking(project);
 }
 
 function setActivity(project: string, state: "working" | "idle"): void {
-  const t = activityTimers.get(project);
-  if (t) {
-    clearTimeout(t);
-    activityTimers.delete(project);
-  }
-  if (state === "working") {
-    activity.set(project, { state: "working", until: Date.now() + ACTIVITY_TTL_MS });
-    // One-shot fallback: if no Stop and no further heartbeat arrives, expire to
-    // idle so the badge stops claiming "working".
-    const timer = setTimeout(() => {
-      activityTimers.delete(project);
-      if (activity.get(project)?.state === "working" && !activeWorking(project)) {
-        activity.set(project, { state: "idle", until: 0 });
-        refreshTopicStatus(project);
-      }
-    }, ACTIVITY_TTL_MS + 500);
-    timer.unref?.();
-    activityTimers.set(project, timer);
-  } else {
-    activity.set(project, { state: "idle", until: 0 });
-  }
-  refreshTopicStatus(project);
+  activityTracker.set(project, state);
 }
 
 // A turn aborted with an API/model error (StopFailure hook, mutually exclusive
@@ -2506,8 +2488,7 @@ export function stopLeader(): void {
   // Drop pending status-badge and activity-TTL timers too.
   for (const t of statusTimers.values()) clearTimeout(t.timer);
   statusTimers.clear();
-  for (const t of activityTimers.values()) clearTimeout(t);
-  activityTimers.clear();
+  activityTracker.dispose();
   for (const t of hooklessTimers.values()) clearTimeout(t);
   hooklessTimers.clear();
   for (const p of pendingConfirm.values()) clearTimeout(p.timer);

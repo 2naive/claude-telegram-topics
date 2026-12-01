@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.22.4 — 2026-12-01
+
+- **A finished turn no longer leaves the topic on ⏳.** The activity hook gave
+  its request to the leader 300 ms. On a machine with a connection filter
+  (live: Portmaster) every new loopback connection takes 185–270 ms to set up,
+  so about a third of the `idle` signals missed the budget and were dropped
+  silently — the reply arrived, the badge kept saying "working". The budget is
+  now 2 s, the same as the mirror hook. Tool calls do not wait for it (the
+  heartbeat hook is async).
+- **The 15-minute fallback to 🟢 survives a system time change.** It compared
+  a wall-clock deadline when its timer fired; a time sync that stepped the
+  clock back by one second made two armed fallbacks conclude "not yet" and,
+  being one-shot, never run again — two topics showed ⏳ for hours. The
+  fallback now relies on the timer alone (`src/activity.ts`).
+
 ## 0.22.3 — 2026-11-29
 
 - **A console start no longer contacts the npm registry.** The launch line ran

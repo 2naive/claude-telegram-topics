@@ -11,9 +11,9 @@
 // StopFailure are mutually exclusive, so this cleanly flags a failed turn).
 //
 // CONTRACT: this runs on every prompt and every tool call, so it MUST be
-// fire-and-forget — a 300ms timeout, all errors swallowed, always exit 0. It
+// fire-and-forget — a 2s request budget, all errors swallowed, always exit 0. It
 // must never delay or fail a turn. Its own worst case is bounded (git 3s +
-// fetch 0.3s + bun startup, ~0.33s idle) and sits well under the hooks.json
+// fetch 2s + bun startup, ~0.33s idle) and sits well under the hooks.json
 // `timeout` (15s), so that timeout only fires when the whole machine is starved
 // — a `--continue` console cold-starting a big transcript (2–14s observed) —
 // and then waiting beats discarding the signal. The PreToolUse heartbeat is
@@ -42,7 +42,10 @@ async function main(): Promise<void> {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ project, state }),
-      signal: AbortSignal.timeout(300),
+      // 2 s, not 300 ms: a connection filter on the machine (live: Portmaster)
+      // adds 185–270 ms to every NEW loopback connection, and at 300 ms a third
+      // of the `idle` signals were dropped — topics stayed on ⏳ after the turn.
+      signal: AbortSignal.timeout(2000),
     });
   } catch {
     // leader down, no session for this project, or timeout — silently no-op
