@@ -1,7 +1,7 @@
 // Pins the hooks.json contract against the activity hook's own worst case.
 //
-// activity.ts bounds itself: `git rev-parse` 3s + fetch 2s (+ bun startup,
-// ~0.3s idle). A hooks.json `timeout` at or below that kills a merely slow hook
+// The hooks bound themselves: `git rev-parse` 3s + fetch 2s per attempt, up to
+// three attempts for the mirror (hooks/post.ts) (+ bun startup, ~0.3s idle). A hooks.json `timeout` at or below that kills a merely slow hook
 // and discards its signal — a lost `start` lets a stale "spoke" flag stand the
 // auto-mirror down, a lost `idle` leaves ⏳ until the working-TTL. Live
 // incident: a 5s cap killed `start` on a cold `--continue` console start
@@ -18,7 +18,7 @@ const cfg = JSON.parse(
   readFileSync(join(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
 ) as { hooks: Record<string, Group[]> };
 
-const HOOK_SELF_BOUND_S = 5;
+const HOOK_SELF_BOUND_S = 10;
 const MIN_TIMEOUT_S = HOOK_SELF_BOUND_S * 3;
 
 const hooksOf = (event: string): Hook[] =>

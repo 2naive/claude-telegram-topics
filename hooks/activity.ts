@@ -11,10 +11,11 @@
 // StopFailure are mutually exclusive, so this cleanly flags a failed turn).
 //
 // CONTRACT: this runs on every prompt and every tool call, so it MUST be
-// fire-and-forget — a 2s request budget, all errors swallowed, always exit 0. It
-// must never delay or fail a turn. Its own worst case is bounded (git 3s +
-// fetch 2s + bun startup, ~0.33s idle) and sits well under the hooks.json
-// `timeout` (15s), so that timeout only fires when the whole machine is starved
+// fire-and-forget — a 2s request budget (twice for a turn boundary when the
+// leader times out, see post.ts), all errors swallowed, always exit 0. It
+// must never fail a turn. Its own worst case is bounded (git 3s + fetch 2×2s +
+// bun startup, ~0.33s idle) and sits well under the hooks.json
+// `timeout` (30s), so that timeout only fires when the whole machine is starved
 // — a `--continue` console cold-starting a big transcript (2–14s observed) —
 // and then waiting beats discarding the signal. The PreToolUse heartbeat is
 // `async` (Claude Code doesn't wait for it), so tool calls don't pay its
@@ -23,7 +24,7 @@
 // start).
 
 import { keyFromCwd } from "../src/projectkey.ts";
-import { resolvePort } from "./port.ts";
+import { postToLeader } from "./post.ts";
 
 const STATES = new Set(["start", "idle", "failed", "working"]);
 
@@ -36,20 +37,16 @@ async function main(): Promise<void> {
   // Claude Code that doesn't export it (hooks run in the project dir anyway).
   const cwd = process.env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
   const project = keyFromCwd(cwd);
-  const port = resolvePort();
-  try {
-    await fetch(`http://127.0.0.1:${port}/activity`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ project, state }),
-      // 2 s, not 300 ms: a connection filter on the machine (live: Portmaster)
-      // adds 185–270 ms to every NEW loopback connection, and at 300 ms a third
-      // of the `idle` signals were dropped — topics stayed on ⏳ after the turn.
-      signal: AbortSignal.timeout(2000),
-    });
-  } catch {
-    // leader down, no session for this project, or timeout — silently no-op
-  }
+  // 2 s per attempt, not 300 ms: a connection filter on the machine (live:
+  // Portmaster) adds 185–270 ms to every NEW loopback connection, and at 300 ms
+  // a third of the `idle` signals were dropped — topics stayed on ⏳ after the
+  // turn. Turn-boundary signals get a second attempt on a timeout; the
+  // `working` heartbeat does not — the next tool call sends another.
+  await postToLeader(
+    "/activity",
+    { project, state },
+    { attempts: state === "working" ? 1 : 2, timeoutMs: 2000 },
+  );
 }
 
 main().finally(() => process.exit(0));

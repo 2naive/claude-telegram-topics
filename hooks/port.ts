@@ -7,18 +7,22 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export function resolvePort(): number {
-  const fromEnv = process.env.TG_TOPICS_PORT?.trim();
-  if (fromEnv) return Number(fromEnv) || 8787;
-  const stateDir =
+export function resolveStateDir(): string {
+  return (
     process.env.TG_TOPICS_STATE_DIR?.trim() ||
     join(
       process.env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude"),
       "channels",
       "telegram-topics",
-    );
+    )
+  );
+}
+
+export function resolvePort(): number {
+  const fromEnv = process.env.TG_TOPICS_PORT?.trim();
+  if (fromEnv) return Number(fromEnv) || 8787;
   try {
-    const env = readFileSync(join(stateDir, ".env"), "utf8");
+    const env = readFileSync(join(resolveStateDir(), ".env"), "utf8");
     const m = env.match(/^\s*TG_TOPICS_PORT\s*=\s*(\d+)/m);
     if (m) return Number(m[1]) || 8787;
   } catch {

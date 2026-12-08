@@ -6,7 +6,7 @@
           {
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}/hooks/activity.ts\" start",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       }
@@ -18,7 +18,7 @@
           {
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}/hooks/activity.ts\" working",
-            "timeout": 15,
+            "timeout": 30,
             "async": true
           }
         ]
@@ -30,12 +30,12 @@
           {
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}/hooks/activity.ts\" idle",
-            "timeout": 15
+            "timeout": 30
           },
           {
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}/hooks/mirror.ts\"",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       }
@@ -47,7 +47,7 @@
           {
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}/hooks/activity.ts\" failed",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       }

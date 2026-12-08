@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.5 — 2026-12-09
+
+- **A briefly unresponsive leader no longer costs the answer.** The Stop hooks
+  gave the leader one 2 s attempt and swallowed the failure. Live: two consoles
+  finished a turn in the same second, the leader did not answer for about
+  2.5 s, and one console's 4 000-character answer never reached Telegram while
+  its topic stayed on ⏳ — with nothing recorded anywhere. The mirror hook now
+  makes up to three attempts and the turn-boundary activity signals two
+  (`hooks/post.ts`). Only a timeout is retried: a refused connection means no
+  leader is running and still fails at once, so sessions without the channel
+  pay nothing. A retry of a request the leader did receive is harmless — the
+  leader already drops a mirror that repeats the turn's last text.
+- **A lost signal is now recorded.** When every attempt times out the hook
+  writes `hook.post.lost` to `client.log` (path, project, state or text length
+  — never the text); a delivery that needed a retry writes
+  `hook.post.retried`.
+- Hook timeouts in `hooks.json` are 30 s (were 15 s) to keep the same margin
+  over the hooks' longer worst case.
+
 ## 0.22.4 — 2026-12-01
 
 - **A finished turn no longer leaves the topic on ⏳.** The activity hook gave

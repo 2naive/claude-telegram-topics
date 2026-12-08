@@ -94,10 +94,14 @@ describe("activity hook request budget", () => {
   // Live: a connection filter (Portmaster) added 185–270 ms to every new
   // loopback connection; with a 300 ms budget a third of the `idle` signals
   // were dropped and topics stayed on ⏳. The budget must leave real headroom.
-  test("the POST to the leader waits at least 2 s", () => {
-    const src = readFileSync(join(import.meta.dir, "..", "hooks", "activity.ts"), "utf8");
-    const m = /AbortSignal\.timeout\((\d[\d_]*)\)/.exec(src);
-    expect(m).not.toBeNull();
-    expect(Number(m![1]!.replace(/_/g, ""))).toBeGreaterThanOrEqual(2000);
+  test("the POST to the leader waits at least 2 s per attempt", () => {
+    for (const hook of ["activity.ts", "mirror.ts"]) {
+      const src = readFileSync(join(import.meta.dir, "..", "hooks", hook), "utf8");
+      const budgets = [...src.matchAll(/timeoutMs:\s*(\d[\d_]*)/g)].map((m) =>
+        Number(m[1]!.replace(/_/g, "")),
+      );
+      expect(budgets.length).toBeGreaterThan(0);
+      for (const ms of budgets) expect(ms).toBeGreaterThanOrEqual(2000);
+    }
   });
 });
