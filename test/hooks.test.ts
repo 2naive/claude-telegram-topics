@@ -18,7 +18,7 @@ const cfg = JSON.parse(
   readFileSync(join(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
 ) as { hooks: Record<string, Group[]> };
 
-const HOOK_SELF_BOUND_S = 10;
+const HOOK_SELF_BOUND_S = 20;
 const MIN_TIMEOUT_S = HOOK_SELF_BOUND_S * 3;
 
 const hooksOf = (event: string): Hook[] =>

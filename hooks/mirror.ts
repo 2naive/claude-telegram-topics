@@ -63,13 +63,13 @@ async function main(): Promise<void> {
   // Forward the Claude conversation id so the leader can attribute this answer to
   // the sending session (reply routing) when several consoles share a topic.
   const claudeSessionId = input.session_id?.trim() || undefined;
-  // Three 2 s attempts: a leader that is briefly unresponsive must not cost the
+  // Three 6 s attempts: a leader that is briefly unresponsive must not cost the
   // user the answer. A retry of a request the leader did receive is harmless:
   // the leader drops a mirror whose text repeats the last one of the turn.
   await postToLeader(
     "/mirror",
     { project, text, claudeSessionId },
-    { attempts: 3, timeoutMs: 2000 },
+    { attempts: 3, timeoutMs: 6000 },
   );
 }
 

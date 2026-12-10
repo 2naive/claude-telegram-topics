@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.6 — 2026-12-10
+
+- **The hooks wait 6 s per attempt (was 2 s).** Live: a local firewall delayed
+  every new loopback connection by 1.4–2.3 s, so all attempts of 0.22.5 timed
+  out before the connection was even established and answers were still lost
+  (`hook.post.lost`). The worst case of the mirror hook is now about 18.5 s,
+  so hook timeouts in `hooks.json` are 60 s (were 30 s).
+
 ## 0.22.5 — 2026-12-09
 
 - **A briefly unresponsive leader no longer costs the answer.** The Stop hooks

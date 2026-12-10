@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   // Claude Code that doesn't export it (hooks run in the project dir anyway).
   const cwd = process.env.CLAUDE_PROJECT_DIR?.trim() || process.cwd();
   const project = keyFromCwd(cwd);
-  // 2 s per attempt, not 300 ms: a connection filter on the machine (live:
+  // 6 s per attempt, not 300 ms: a connection filter on the machine (live:
   // Portmaster) adds 185–270 ms to every NEW loopback connection, and at 300 ms
   // a third of the `idle` signals were dropped — topics stayed on ⏳ after the
   // turn. Turn-boundary signals get a second attempt on a timeout; the
@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   await postToLeader(
     "/activity",
     { project, state },
-    { attempts: state === "working" ? 1 : 2, timeoutMs: 2000 },
+    { attempts: state === "working" ? 1 : 2, timeoutMs: 6000 },
   );
 }
 
