@@ -40,6 +40,17 @@ public static class TgFocus {
   public static string Cls(IntPtr h) { var b = new StringBuilder(256); GetClassNameW(h, b, 256); return b.ToString(); }
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
   public static string Title() { var b = new StringBuilder(2048); GetConsoleTitleW(b, 2048); return b.ToString(); }
+  // Keeps the marker in the title for the whole search. Listing the tabs takes
+  // 550-700 ms with two dozen of them (measured live), while a busy claude
+  // redraws its title several times a second: a marker set once per probe was
+  // gone before the search reached the tab ("tab-not-found").
+  static volatile string held; static System.Threading.Thread holder;
+  public static void Hold(string t) {
+    held = t;
+    holder = new System.Threading.Thread(() => { while (held != null) { SetConsoleTitleW(held); System.Threading.Thread.Sleep(15); } });
+    holder.IsBackground = true; holder.Start();
+  }
+  public static void Release() { held = null; if (holder != null) holder.Join(500); }
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -88,6 +99,7 @@ $tabCond = New-Object System.Windows.Automation.PropertyCondition($A::ControlTyp
 $wtIds = @(Get-Process WindowsTerminal -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $tab = $null; $win = $null; $tries = 0
 try {
+  [TgFocus]::Hold($marker)
   while ($tries -lt 15 -and -not $tab -and $wtIds.Count -gt 0) {
     $tries++
     [TgFocus]::SetConsoleTitleW($marker) | Out-Null
@@ -104,6 +116,7 @@ try {
     }
   }
 } finally {
+  [TgFocus]::Release()
   [TgFocus]::SetConsoleTitleW($old) | Out-Null
   [TgFocus]::FreeConsole() | Out-Null
 }

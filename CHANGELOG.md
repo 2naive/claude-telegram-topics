@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.7 — 2026-12-15
+
+- **`/fg` finds the tab of a busy console.** The helper wrote a marker into
+  the console title once per probe and then listed the Windows Terminal tabs.
+  Live: with 24 tabs in two windows the listing took 550–700 ms, a working
+  claude redrew its title in the meantime, and `/fg` answered
+  "tab-not-found". The marker is now held by a background thread (rewritten
+  every 15 ms) for the whole search and released before the title is restored.
+
 ## 0.22.6 — 2026-12-10
 
 - **The hooks wait 6 s per attempt (was 2 s).** Live: a local firewall delayed

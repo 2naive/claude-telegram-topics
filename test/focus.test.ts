@@ -22,6 +22,20 @@ describe("focus helper", () => {
     expect(ps.indexOf("SetConsoleTitleW($marker)", loop)).toBeGreaterThan(loop);
   });
 
+  test("the marker is held for the whole search and released before the title is restored", () => {
+    // Listing two dozen tabs takes 550-700 ms; a marker set once per probe was
+    // overwritten by a busy claude before the search reached its tab.
+    const ps = buildFocusPs(1);
+    const hold = ps.indexOf("[TgFocus]::Hold($marker)");
+    const loop = ps.indexOf("while ($tries");
+    const fin = ps.indexOf("} finally {");
+    const release = ps.indexOf("[TgFocus]::Release()", fin);
+    expect(hold).toBeGreaterThan(0);
+    expect(hold).toBeLessThan(loop);
+    expect(release).toBeGreaterThan(fin);
+    expect(release).toBeLessThan(ps.indexOf("SetConsoleTitleW($old)", fin));
+  });
+
   test("the here-string survives UTF-16LE base64 encoding round-trip", () => {
     const ps = buildFocusPs(42);
     const back = Buffer.from(Buffer.from(ps, "utf16le").toString("base64"), "base64").toString("utf16le");
