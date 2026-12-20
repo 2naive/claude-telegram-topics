@@ -17,7 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { keyFromCwd } from "../src/projectkey.ts";
-import { finalAnswerText } from "../src/transcript.ts";
+import { finalAnswerText, turnInboundIds } from "../src/transcript.ts";
 import { postToLeader } from "./post.ts";
 
 async function readStdin(): Promise<string> {
@@ -43,18 +43,25 @@ async function main(): Promise<void> {
   if (!transcriptPath) return;
 
   let text = "";
+  // Telegram message ids this turn consumed — tells the leader WHICH turn has
+  // just ended (remote /fin closes a console after the turn that ran `fin`).
+  let inboundMids: number[] = [];
   try {
+    let jsonl: string | undefined;
+    const read = (): string => (jsonl ??= readFileSync(transcriptPath, "utf8"));
     // Reconstruct the whole turn from the transcript, with the payload backfilling
     // the final block (see finalAnswerText). Whole-file read: transcripts are JSONL
     // and typically small; a very long incident session makes this heavier, but it
     // stays well within the hook budget, and a bounded tail read is unsafe — a
     // huge mid-turn tool_result (e.g. a packet capture) could push the turn
     // boundary out of a fixed window and leak a prior turn's text.
-    text = finalAnswerText(input.last_assistant_message, () => readFileSync(transcriptPath, "utf8"));
+    text = finalAnswerText(input.last_assistant_message, read);
+    inboundMids = turnInboundIds(read());
   } catch {
     return; // transcript unreadable — skip silently
   }
-  if (!text.trim()) return;
+  // A turn without text still ended: report it when it consumed a message.
+  if (!text.trim() && inboundMids.length === 0) return;
 
   // Same project key the leader registered (git top-level), so the mirror lands
   // in the right topic even from a subdirectory cwd.
@@ -68,7 +75,7 @@ async function main(): Promise<void> {
   // the leader drops a mirror whose text repeats the last one of the turn.
   await postToLeader(
     "/mirror",
-    { project, text, claudeSessionId },
+    { project, text, claudeSessionId, inboundMids },
     { attempts: 3, timeoutMs: 6000 },
   );
 }

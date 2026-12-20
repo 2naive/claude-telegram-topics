@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.23.0 — 2026-12-20
+
+- **`/stop` asks the console to quit instead of killing it.** The leader used
+  to `taskkill /T /F` the claude process tree: no transcript flush, no
+  SessionEnd hooks, no orderly shutdown of the MCP servers. It now attaches to
+  the session's console and types what a person would — `Esc` (interrupts a
+  running turn, dismisses a dialog), `Ctrl+U`, `/exit`, `Enter` — waits for the
+  process to end and retries twice. Probed live on Claude Code 2.1.353: an idle
+  console and one in the middle of a tool call both quit on the first attempt;
+  a console Ctrl+C written into the input is ignored, hence `/exit`. The kill
+  remains as the fallback (reported in the topic). A console the leader
+  launched (`cmd /k title tg_…`) gets `exit` typed after claude is gone, so its
+  tab closes; any other shell is left alone. `/new` uses the same path.
+- **`/stop` as a reply closes only that console.** Plain `/stop` still closes
+  every console on the topic. A reply whose console cannot be told (your own
+  message, a leader notice, a console that is gone) is refused — never widened
+  to all.
+- **`/add`** launches one more fresh console (no `--continue`) next to the
+  running ones. `/new` closes them all first and `/start` refuses while one is
+  live, so there was no way to do this from the phone.
+- **`/fin`** sends one console the word `fin` and closes it when the turn that
+  handled it has ended. The Stop hook now reports the Telegram message ids its
+  turn consumed (`inboundMids`), so a console that was busy is not closed after
+  its earlier turn. Consoles on an older hook send no list; there the first
+  turn end after the command counts.
+- **`/fg` as a reply** raises that console instead of the most recently
+  registered one.
+
 ## 0.22.7 — 2026-12-15
 
 - **`/fg` finds the tab of a busy console.** The helper wrote a marker into

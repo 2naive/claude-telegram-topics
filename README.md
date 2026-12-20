@@ -142,15 +142,32 @@ Also:
   of a new folder shows Claude Code's own trust prompt on the machine (one
   Enter); every later relaunch is hands-off.
 - **`/stop`** (in a project's topic) — end that project's session(s) from the
-  phone: the leader kills their claude process trees (each session reports its
-  pid at registration). A later message or ▶️ relaunches and **resumes** the
-  conversation. Sessions started by pre-0.17.0 clients report no pid and must
-  be closed on the machine.
+  phone. Sent **as a reply** to a console's message it closes only that
+  console; sent plain it closes every console on the topic. A console is asked
+  to quit the way you would — the leader types `Esc`, `Ctrl+U`, `/exit`, `Enter`
+  into it — so Claude Code shuts down in order (a running turn is interrupted
+  first); only if it does not quit within ~20 s is its process tree killed, and
+  the topic says so. A console the leader launched has its tab closed too; a
+  console you opened yourself is left at its shell prompt. A later message or
+  ▶️ relaunches and **resumes** the conversation. Sessions started by
+  pre-0.17.0 clients report no pid and must be closed on the machine.
 - **`/new`** (in a project's topic) — `/stop` + immediately launch a **fresh**
   session (no `--continue`): the from-the-phone way to clear the context and
   start over in the same topic.
+- **`/add`** (in a project's topic) — launch **one more fresh** console next
+  to the running ones (no `--continue`). It joins the same topic; see
+  [Topics & sessions](#topics--sessions) for how several consoles share one.
+- **`/fin`** (in a project's topic, as a reply to a console's message; plain
+  when the topic has one console) — send that console the word `fin` and close
+  it (as `/stop` does) once the turn that handled it has ended. What `fin`
+  means is up to your own instructions (e.g. a CLAUDE.md rule to save
+  conclusions and report). Consoles started before 0.23.0 run an older hook
+  that cannot name the turn: for them the first turn to end after the command
+  counts, so send `/fin` to an idle console. A console that has not finished
+  within 30 minutes is left open and the topic is told.
 - **`/fg`** (in a project's topic) — bring that session's console to the
-  front on the machine: its Windows Terminal tab is selected and the window
+  front on the machine (as a reply to a console's message: that console;
+  otherwise the most recently started one): its Windows Terminal tab is selected and the window
   raised (or a classic console window is restored and raised). Matching is by
   process, not tab name: the leader briefly stamps the console title with a
   unique marker, finds the tab showing it via UI Automation and restores the

@@ -78,6 +78,8 @@ import {
 } from "./sent.ts";
 import { hasGfmTable, normalizeTablesForRich, mdToTelegram, splitTelegram } from "./format.ts";
 import { focusConsole } from "./focus.ts";
+import { stopSession, type StopOutcome } from "./exit.ts";
+import { finTurnMatches, pickCommandTarget } from "./routing.ts";
 import { mirrorChunks, type MirrorIO } from "./mirror.ts";
 import { apiRetry } from "./tgretry.ts";
 import {
@@ -874,7 +876,98 @@ function resolveProjectArg(
   return { candidates: byName };
 }
 
-async function handleCommand(text: string, topicId: number | undefined): Promise<boolean> {
+// --- Remote session lifecycle: /stop, /new, /add, /fin ----------------------
+
+/** The session's current display name (a /rename shows up at once). */
+function sessionLabel(s: Session): string {
+  const fresh = s.pid !== undefined ? sessionNameForPid(s.pid) : "";
+  if (fresh) s.label = fresh;
+  return s.label;
+}
+
+/** Take a session out of the registry (its console is about to go away). */
+function dropSession(s: Session): void {
+  const pf = pendingFin.get(s.id);
+  if (pf) {
+    clearTimeout(pf.timer);
+    pendingFin.delete(s.id);
+  }
+  unbindTopic(s.id, s.topicId);
+  sessions.delete(s.id);
+}
+
+/**
+ * End one session's console — soft exit first (see exit.ts), the process-tree
+ * kill as the fallback — and say in the topic how it went. The session leaves
+ * the registry at once so nothing more is routed to it. Runs in the background:
+ * the soft exit takes seconds, and when the target is the leader's own console
+ * this process dies part-way (the caller has already answered).
+ */
+function closeSession(s: Session, cmd: string, thread: { message_thread_id?: number }): Promise<StopOutcome | "nopid"> {
+  const name = sessionLabel(s);
+  const pid = s.pid;
+  dropSession(s);
+  if (pid === undefined) return Promise.resolve("nopid");
+  return stopSession(pid).then((outcome) => {
+    log("session.close", { cmd, sid: s.id, pid, outcome });
+    const note =
+      outcome === "soft"
+        ? ""
+        : outcome === "forced"
+          ? `⚠️ «${name}» did not quit on its own — its process was ended.`
+          : `⚠️ Could not stop «${name}» — close it on the machine.`;
+    if (note) void bot.api.sendMessage(GROUP_CHAT_ID, note, thread).catch(() => {});
+    refreshTopicStatus(s.project);
+    return outcome;
+  });
+}
+
+// /fin: the session was sent "fin" and is closed when THAT turn ends. The turn
+// end is the Stop hook's /mirror post. A current hook lists the Telegram
+// message ids its turn consumed (inboundMids), which pins the right turn even
+// when the session was busy with something else; an older hook carries no such
+// list and the first turn end after the command counts (finTurnMatches).
+const FIN_TIMEOUT_MS = 30 * 60_000;
+const FIN_CLOSE_DELAY_MS = 2_000;
+type PendingFin = { sid: string; mid: number; armedAt: number; timer: ReturnType<typeof setTimeout> };
+const pendingFin = new Map<string, PendingFin>(); // sid ->
+
+function finTurnEnded(project: string, claudeSessionId: string | undefined, inboundMids: unknown): void {
+  for (const p of [...pendingFin.values()]) {
+    const s = sessions.get(p.sid);
+    if (!s || s.project !== project) continue;
+    const live = topicSessions.get(s.topicId)?.size ?? 0;
+    if (
+      !finTurnMatches(
+        { mid: p.mid, armedAt: p.armedAt, claudeSessionId: s.claudeSessionId, soleSession: live === 1 },
+        { claudeSessionId, inboundMids, now: Date.now() },
+      )
+    ) {
+      continue;
+    }
+    clearTimeout(p.timer);
+    pendingFin.delete(p.sid);
+    log("session.fin.done", { sid: s.id, project });
+    // Let the hooks of the finished turn return and its answer reach the topic.
+    setTimeout(() => {
+      if (!sessions.has(s.id)) return;
+      const thread = { message_thread_id: s.topicId };
+      const name = sessionLabel(s);
+      void closeSession(s, "/fin", thread).then((outcome) => {
+        if (outcome === "soft") {
+          void bot.api.sendMessage(GROUP_CHAT_ID, `✅ «${name}» finished and closed.`, thread).catch(() => {});
+        }
+      });
+    }, FIN_CLOSE_DELAY_MS);
+  }
+}
+
+async function handleCommand(
+  text: string,
+  topicId: number | undefined,
+  replyTo?: number,
+  commandMid = 0,
+): Promise<boolean> {
   const sp = text.search(/\s/);
   const head = (sp === -1 ? text : text.slice(0, sp)).split("@")[0]!.trim();
   const arg = sp === -1 ? "" : text.slice(sp + 1).trim();
@@ -974,11 +1067,16 @@ async function handleCommand(text: string, topicId: number | undefined): Promise
     }
     return true;
   }
-  if (head === "/stop" || head === "/new") {
-    // Remote session lifecycle: /stop ends this topic's session(s) by killing
-    // their claude process trees; /new does the same and immediately launches
-    // a FRESH session (no --continue) — the from-the-phone way to clear
-    // context. Topic-scoped: General has no project to act on.
+  if (head === "/stop" || head === "/new" || head === "/add" || head === "/fin") {
+    // Remote session lifecycle, topic-scoped (General has no project):
+    //   /stop  ends this topic's session(s) — as a REPLY to a console's message,
+    //          only that console;
+    //   /new   ends them all and launches a FRESH session (no --continue) — the
+    //          from-the-phone way to clear context;
+    //   /add   launches one more fresh session next to the running ones;
+    //   /fin   sends "fin" to one console and closes it when that turn ends.
+    // Consoles are asked to quit through their own prompt (exit.ts); the
+    // process-tree kill is only the fallback.
     if (topicId === undefined) {
       await say(`Run ${head} inside a project's topic.`);
       return true;
@@ -988,33 +1086,82 @@ async function handleCommand(text: string, topicId: number | undefined): Promise
       await say("No project is bridged to this topic.");
       return true;
     }
-    const sids = [...(topicSessions.get(topicId) ?? [])];
-    let stopped = 0;
-    let unstoppable = 0;
-    // Reply BEFORE killing: if the target includes the leader's own session,
-    // the kill takes this process down with it (by design — the detached
-    // taskkill survives us and the fleet re-elects).
+    if (head === "/add") {
+      const err = spawnSession(project, topicName(project), false); // fresh
+      log("session.addcmd", { project, error: err ?? "" });
+      await say(
+        err
+          ? `⚠️ ${truncate(err, 180)}`
+          : "➕ Starting one more fresh console here — it registers within ~30 s. Reply to a console's message to address it alone.",
+      );
+      return true;
+    }
+    const live = [...(topicSessions.get(topicId) ?? [])]
+      .map((sid) => sessions.get(sid))
+      .filter((x): x is Session => x !== undefined);
+    const target = pickCommandTarget(
+      live.map((x) => x.id),
+      replyTo === undefined ? undefined : { owner: ownerSession(replyTo) },
+    );
+    if (target.kind === "unknown") {
+      await say(
+        `Can't tell which console that message belongs to — reply ${head} to a message one of the consoles sent${head === "/stop" ? ", or send it without a reply to stop them all" : ""}.`,
+      );
+      return true;
+    }
+    if (head === "/fin") {
+      if (target.kind === "all" && live.length !== 1) {
+        await say(
+          live.length === 0
+            ? "No live session here — nothing to finish."
+            : `${live.length} consoles are live here — reply /fin to a message of the one to finish.`,
+        );
+        return true;
+      }
+      const s = target.kind === "one" ? sessions.get(target.sid)! : live[0]!;
+      const old = pendingFin.get(s.id);
+      if (old) clearTimeout(old.timer);
+      pendingFin.set(s.id, {
+        sid: s.id,
+        mid: commandMid,
+        armedAt: Date.now(),
+        timer: setTimeout(() => {
+          pendingFin.delete(s.id);
+          log("session.fin.timeout", { sid: s.id, project });
+          void say(`⚠️ «${sessionLabel(s)}» has not finished \`fin\` in ${FIN_TIMEOUT_MS / 60_000} min — left open. /stop (as a reply to it) closes it.`);
+        }, FIN_TIMEOUT_MS),
+      });
+      s.soloMids.add(commandMid);
+      deliverToSession(s.id, { type: "message", from: "telegram", text: "fin", messageId: commandMid, ts: Date.now() });
+      startTyping(topicId);
+      beginTurn(project);
+      log("session.fincmd", { project, sid: s.id, mid: commandMid });
+      await say(`🏁 Sent \`fin\` to «${sessionLabel(s)}» — it will be closed when it has finished.`);
+      return true;
+    }
+    const victims = target.kind === "one" ? [sessions.get(target.sid)!] : live;
+    // Reply BEFORE stopping: if the target includes the leader's own session,
+    // this process goes down with it (by design — the fleet re-elects).
     if (head === "/stop") {
       await say(
-        sids.length === 0
+        victims.length === 0
           ? "No live session here — nothing to stop. (A queued message or ▶️ starts one.)"
-          : "⏹ Stopping… A new message (or ▶️) relaunches and RESUMES the conversation; use /new for a fresh one.",
+          : target.kind === "one"
+            ? `⏹ Closing «${sessionLabel(victims[0]!)}»…`
+            : "⏹ Stopping… A new message (or ▶️) relaunches and RESUMES the conversation; use /new for a fresh one.",
       );
     } else {
       await say(
         "🆕 Starting a fresh session — previous context will NOT be carried over.",
       );
     }
-    for (const sid of sids) {
-      const s = sessions.get(sid);
-      if (!s) continue;
-      if (s.pid !== undefined && stopProcessTree(s.pid)) stopped++;
-      else unstoppable++;
-      unbindTopic(sid, s.topicId);
-      sessions.delete(sid);
+    let unstoppable = 0;
+    for (const s of victims) {
+      if (s.pid === undefined) unstoppable++;
+      void closeSession(s, head, thread);
     }
-    clearPendingConfirm(project);
-    log("session.stopcmd", { cmd: head, project, stopped, unstoppable });
+    if (target.kind === "all") clearPendingConfirm(project);
+    log("session.stopcmd", { cmd: head, project, stopping: victims.length - unstoppable, unstoppable, one: target.kind === "one" });
     if (unstoppable > 0) {
       await say(
         `⚠️ ${unstoppable} session(s) did not report a pid (pre-0.17.0 or non-Windows) — close them on the machine.`,
@@ -1039,7 +1186,14 @@ async function handleCommand(text: string, topicId: number | undefined): Promise
       await say("No project is bridged to this topic.");
       return true;
     }
-    const pids = [...(topicSessions.get(topicId) ?? [])]
+    // As a reply to a console's message: that console. Otherwise (or when the
+    // message's console is not known) the most recently registered one.
+    const replied = replyTo === undefined ? undefined : ownerSession(replyTo);
+    const fgSids =
+      replied && sessions.get(replied)?.topicId === topicId
+        ? [replied]
+        : [...(topicSessions.get(topicId) ?? [])];
+    const pids = fgSids
       .map((sid) => sessions.get(sid)?.pid)
       .filter((p): p is number => p !== undefined);
     if (pids.length === 0) {
@@ -1050,7 +1204,6 @@ async function handleCommand(text: string, topicId: number | undefined): Promise
       );
       return true;
     }
-    // Several consoles on one topic: the most recently registered one.
     const r = await focusConsole(pids[pids.length - 1]!);
     await say(
       r.ok
@@ -1107,10 +1260,15 @@ function initBot(): void {
     const t = m.text?.trim();
     if (
       t &&
-      (/^\/(status|list|stop|new|fg|reload-map)(@\w+)?$/.test(t) ||
+      (/^\/(status|list|stop|new|add|fin|fg|reload-map)(@\w+)?$/.test(t) ||
         /^\/(start|relink)(@\w+)?(\s+\S.*)?$/.test(t))
     ) {
-      if (await handleCommand(t, topicId)) return;
+      // In a forum every message "replies" to the topic's opening service
+      // message — only a reply to a real message addresses a console.
+      const r = m.reply_to_message;
+      const replyTo =
+        r && r.message_id !== topicId && !("forum_topic_created" in r) ? r.message_id : undefined;
+      if (await handleCommand(t, topicId, replyTo, m.message_id)) return;
     }
     if (topicId === undefined) return; // General topic / non-topic messages ignored
     trackInbound(m.message_id, topicId);
@@ -1912,10 +2070,11 @@ async function handle(req: Request): Promise<Response> {
   // spoke this turn (buttons/file/edit) so interactive turns aren't doubled.
   // Keyed by project, no sessionId — sits above the sid guard like /activity.
   if (path === "/mirror" && req.method === "POST") {
-    const { project, text, claudeSessionId } = (await req.json().catch(() => ({}))) as {
+    const { project, text, claudeSessionId, inboundMids } = (await req.json().catch(() => ({}))) as {
       project?: string;
       text?: string;
       claudeSessionId?: string;
+      inboundMids?: unknown;
     };
     if (project) {
       markHooked(project); // a mirror POST proves the hook is present
@@ -1925,6 +2084,7 @@ async function handle(req: Request): Promise<Response> {
     const skipped = !project || !text || !text.trim() || spokeThisTurn.has(project);
     log("mirror", { project: project ?? "", chars: (text ?? "").length, skipped });
     if (!skipped) void mirrorToTopic(project!, text!, claudeSessionId);
+    if (project) finTurnEnded(project, claudeSessionId, inboundMids);
     return json({ ok: true });
   }
 
@@ -1996,6 +2156,12 @@ async function handle(req: Request): Promise<Response> {
       const pc = pendingConfirm.get(project);
       if (pc && pc.sid === prev) pc.sid = id;
       remapSentSessions(prev, id);
+      const pf = pendingFin.get(prev);
+      if (pf) {
+        pendingFin.delete(prev);
+        pf.sid = id;
+        pendingFin.set(id, pf);
+      }
       // Pending permission prompts follow the re-registered session too — the
       // posted buttons carry the old sid, but the entry now names the live one
       // (findPendingPermission bridges the old callback_data to it).

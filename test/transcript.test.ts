@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { finalAnswerText, lastAssistantText, turnTextBlocks } from "../src/transcript.ts";
 
 const line = (o: unknown) => JSON.stringify(o);
@@ -226,4 +226,40 @@ test("a transcript read error surfaces to the caller only on the fallback path",
   };
   expect(finalAnswerText("Answer.", boom)).toBe("Answer.");
   expect(() => finalAnswerText(undefined, boom)).toThrow("ENOENT");
+});
+
+describe("turnInboundIds", () => {
+  const { turnInboundIds } = require("../src/transcript.ts");
+  const tag = (id: number, text: string): string =>
+    `<channel source="plugin:telegram-topics:telegram-topics" from="1" message_id="${id}" kind="message">\n${text}\n</channel>`;
+  const user = (content: unknown): string => JSON.stringify({ type: "user", message: { content } });
+  const assistant = (text: string): string =>
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  const toolResult = user([{ type: "tool_result", content: "ok" }]);
+
+  test("the id of the prompt that opened the turn", () => {
+    const t = [user(tag(10, "old")), assistant("a"), user(tag(11, "fin")), assistant("b")].join("\n");
+    expect(turnInboundIds(t)).toEqual([11]);
+  });
+
+  test("a message injected while the turn ran is included; tool results do not end the walk", () => {
+    const injected = JSON.stringify({ type: "attachment", attachment: { prompt: tag(12, "more") } });
+    const t = [user(tag(11, "go")), assistant("a"), toolResult, injected, assistant("b")].join("\n");
+    expect(turnInboundIds(t)).toEqual([11, 12]);
+  });
+
+  test("a message still waiting in the queue belongs to the NEXT turn", () => {
+    const queued = JSON.stringify({ type: "queue-operation", operation: "enqueue", content: tag(13, "fin") });
+    const t = [user(tag(11, "go")), assistant("a"), queued, assistant("b")].join("\n");
+    expect(turnInboundIds(t)).toEqual([11]);
+  });
+
+  test("a tag quoted in an answer is not an inbound message", () => {
+    const t = [user("typed at the console"), assistant(tag(99, "quoted"))].join("\n");
+    expect(turnInboundIds(t)).toEqual([]);
+  });
+
+  test("a console prompt has no ids; broken lines are skipped", () => {
+    expect(turnInboundIds([user(tag(5, "x")), assistant("a"), user("hello"), "{broken", assistant("b")].join("\n"))).toEqual([]);
+  });
 });

@@ -120,3 +120,36 @@ export function finalAnswerText(lastAssistantMessage: unknown, readTranscript: (
   }
   return blocks.join("\n\n").trim();
 }
+
+const INBOUND_ID_RE = /message_id=\\?"(\d+)\\?"/g;
+
+/**
+ * Telegram message ids the CURRENT turn consumed: the ids in the channel tags
+ * of the prompt that opened it and of anything injected while it ran. Lets the
+ * leader tell which turn answered a given message (remote /fin).
+ *
+ * Walks the transcript from the end back to the last real user prompt,
+ * inclusive. Assistant entries are skipped (an answer may quote a tag), and so
+ * are queue bookkeeping entries: a message that arrived mid-turn and is still
+ * WAITING is recorded there, and counting it would attribute it to the turn
+ * that merely overlapped it.
+ */
+export function turnInboundIds(jsonl: string): number[] {
+  const lines = jsonl.split("\n");
+  const ids = new Set<number>();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const e = entry as { type?: unknown; message?: { content?: unknown } };
+    if (e?.type === "assistant" || e?.type === "queue-operation") continue;
+    for (const m of line.matchAll(INBOUND_ID_RE)) ids.add(Number(m[1]));
+    if (e?.type === "user" && isRealUserPrompt(e.message?.content)) break;
+  }
+  return [...ids].sort((a, b) => a - b);
+}

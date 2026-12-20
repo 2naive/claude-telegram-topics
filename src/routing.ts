@@ -623,3 +623,43 @@ export function sessionHeader(
   const dup = members.filter((m) => m.label.trim() === members[idx]!.label.trim()).length > 1;
   return `«${label}${dup && members[idx]!.label.trim() ? ` #${idx + 1}` : ""}»`;
 }
+
+/**
+ * Which console(s) a topic command (/stop, /fin) addresses. Sent as a reply to
+ * a console's message it means that console alone; sent plain it means the
+ * topic. A reply whose console cannot be told (the user's own message, a
+ * leader notice, a console that is gone) is "unknown" — never widened to
+ * "all": closing every console because one reply could not be resolved would
+ * be the worst reading of an ambiguous command. Pure.
+ */
+export function pickCommandTarget(
+  liveSids: string[],
+  reply: { owner?: string } | undefined,
+): { kind: "all" } | { kind: "one"; sid: string } | { kind: "unknown" } {
+  if (!reply) return { kind: "all" };
+  if (reply.owner && liveSids.includes(reply.owner)) return { kind: "one", sid: reply.owner };
+  return { kind: "unknown" };
+}
+
+/**
+ * Did the turn that just ended (a Stop hook's /mirror post) carry out the
+ * `fin` a session was sent? Two questions. WHOSE turn: the conversation ids
+ * must agree; when either side has none, only a topic's sole console can be
+ * meant. WHICH turn: a current hook lists the Telegram message ids its turn
+ * consumed, and the command's id must be among them — a console that was busy
+ * ends its earlier turn first, and closing it there would lose the `fin`. An
+ * older hook sends no list; then the first turn end a few seconds after the
+ * command counts. Pure.
+ */
+export function finTurnMatches(
+  pending: { mid: number; armedAt: number; claudeSessionId?: string; soleSession: boolean },
+  ended: { claudeSessionId?: string; inboundMids?: unknown; now: number },
+): boolean {
+  if (pending.claudeSessionId && ended.claudeSessionId) {
+    if (pending.claudeSessionId !== ended.claudeSessionId) return false;
+  } else if (!pending.soleSession) {
+    return false;
+  }
+  if (Array.isArray(ended.inboundMids)) return ended.inboundMids.includes(pending.mid);
+  return ended.now - pending.armedAt >= 3000;
+}

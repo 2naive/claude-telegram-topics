@@ -760,3 +760,51 @@ describe("pickReplyOwner (reply routing across a console restart, 0.22.2)", () =
     ).toBeUndefined();
   });
 });
+
+describe("pickCommandTarget (/stop, /fin as a reply)", () => {
+  const { pickCommandTarget } = require("../src/routing.ts");
+
+  test("a plain command addresses the whole topic", () => {
+    expect(pickCommandTarget(["a", "b"], undefined)).toEqual({ kind: "all" });
+  });
+
+  test("a reply to a live console's message addresses that console", () => {
+    expect(pickCommandTarget(["a", "b"], { owner: "b" })).toEqual({ kind: "one", sid: "b" });
+  });
+
+  test("a reply that cannot be resolved is never widened to every console", () => {
+    expect(pickCommandTarget(["a", "b"], { owner: undefined })).toEqual({ kind: "unknown" });
+    expect(pickCommandTarget(["a", "b"], { owner: "gone" })).toEqual({ kind: "unknown" });
+    expect(pickCommandTarget([], { owner: "a" })).toEqual({ kind: "unknown" });
+  });
+});
+
+describe("finTurnMatches (/fin closes after the turn that ran fin)", () => {
+  const { finTurnMatches } = require("../src/routing.ts");
+  const pending = { mid: 500, armedAt: 1000, claudeSessionId: "c1", soleSession: false };
+
+  test("the turn that consumed the command's message matches", () => {
+    expect(finTurnMatches(pending, { claudeSessionId: "c1", inboundMids: [499, 500], now: 1100 })).toBe(true);
+  });
+
+  test("an earlier turn of a busy console does not (fin has not run yet)", () => {
+    expect(finTurnMatches(pending, { claudeSessionId: "c1", inboundMids: [499], now: 9000 })).toBe(false);
+    expect(finTurnMatches(pending, { claudeSessionId: "c1", inboundMids: [], now: 9000 })).toBe(false);
+  });
+
+  test("another console's turn never matches", () => {
+    expect(finTurnMatches(pending, { claudeSessionId: "c2", inboundMids: [500], now: 9000 })).toBe(false);
+  });
+
+  test("without conversation ids only a topic's sole console can be meant", () => {
+    const anon = { mid: 500, armedAt: 1000, soleSession: false };
+    expect(finTurnMatches(anon, { inboundMids: [500], now: 9000 })).toBe(false);
+    expect(finTurnMatches({ ...anon, soleSession: true }, { inboundMids: [500], now: 9000 })).toBe(true);
+    expect(finTurnMatches({ ...pending, soleSession: true }, { inboundMids: [500], now: 9000 })).toBe(true);
+  });
+
+  test("an older hook sends no id list: the first turn end a few seconds later counts", () => {
+    expect(finTurnMatches(pending, { claudeSessionId: "c1", now: 2000 })).toBe(false);
+    expect(finTurnMatches(pending, { claudeSessionId: "c1", now: 4000 })).toBe(true);
+  });
+});
