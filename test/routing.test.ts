@@ -3,6 +3,7 @@ import {
   isNewerVersion,
   planRescue,
   pickMirrorOwner,
+  currentConversationId,
   pickReplyOwner,
   partitionConsoles,
   isServiceMessage,
@@ -806,5 +807,35 @@ describe("finTurnMatches (/fin closes after the turn that ran fin)", () => {
   test("an older hook sends no id list: the first turn end a few seconds later counts", () => {
     expect(finTurnMatches(pending, { claudeSessionId: "c1", now: 2000 })).toBe(false);
     expect(finTurnMatches(pending, { claudeSessionId: "c1", now: 4000 })).toBe(true);
+  });
+});
+
+describe("currentConversationId (a console that changed conversation, 0.23.1)", () => {
+  test("the session record wins over the id the console registered with", () => {
+    expect(currentConversationId("conv-old", "conv-new")).toBe("conv-new");
+    expect(currentConversationId(undefined, " conv-new ")).toBe("conv-new");
+  });
+
+  test("an unreadable or empty record keeps the registered id", () => {
+    expect(currentConversationId("conv-old", "")).toBe("conv-old");
+    expect(currentConversationId("conv-old", undefined)).toBe("conv-old");
+    expect(currentConversationId("conv-old", 42)).toBe("conv-old");
+    expect(currentConversationId(undefined, "")).toBeUndefined();
+  });
+
+  test("two consoles, one resumed another conversation: its answer is still attributed", () => {
+    // Registered ids: s1=conv-A, s2=conv-B. s1 then resumed conv-C, and its
+    // Stop hook reports conv-C. Matching on the registered ids found nobody.
+    const registered = [
+      { sid: "s1", claudeSessionId: "conv-A" },
+      { sid: "s2", claudeSessionId: "conv-B" },
+    ];
+    expect(pickMirrorOwner(registered, "conv-C")).toBeUndefined();
+    const records: Record<string, string> = { s1: "conv-C", s2: "conv-B" };
+    const current = registered.map((x) => ({
+      sid: x.sid,
+      claudeSessionId: currentConversationId(x.claudeSessionId, records[x.sid]),
+    }));
+    expect(pickMirrorOwner(current, "conv-C")).toBe("s1");
   });
 });

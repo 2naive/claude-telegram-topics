@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.1 — 2026-12-23
+
+- **A reply reaches one console again after that console changed
+  conversation.** A console reports its Claude conversation id once, when it
+  registers. After `/resume` or `/clear` it is on another conversation, and the
+  leader matched its answers against the old id: alone on the topic that did
+  not matter, but as soon as a second console joined, its answers were tracked
+  to nobody and every reply to them went to all consoles. The leader now
+  re-reads the id from the console's session record before attributing an
+  answer, routing a reply, or closing a console on `/fin`
+  (`session.conversation.changed` in `leader.log`). Messages sent before the
+  upgrade stay untracked.
+
 ## 0.23.0 — 2026-12-20
 
 - **`/stop` asks the console to quit instead of killing it.** The leader used

@@ -245,6 +245,21 @@ export function planRescue<M>(
 }
 
 /**
+ * The Claude conversation id to match a console by: the one its session record
+ * carries NOW, else the one it registered with. A console reports its id once,
+ * at registration; `/resume` or `/clear` moves it to another conversation, and
+ * the registered id then matches neither its Stop hook nor its sent messages.
+ * An unreadable or empty record keeps the registered id. Pure.
+ */
+export function currentConversationId(
+  registered: string | undefined,
+  fromRecord: unknown,
+): string | undefined {
+  const fresh = typeof fromRecord === "string" ? fromRecord.trim() : "";
+  return fresh || registered;
+}
+
+/**
  * Which session owns a mirrored answer, so a reply to it routes back to that
  * session instead of fanning out to every console on the topic. Prefer the
  * member whose Claude conversation id matches the mirror's; else a lone member

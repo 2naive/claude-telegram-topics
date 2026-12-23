@@ -323,3 +323,12 @@ export function sessionNameForPid(pid: number): string {
   const n = readSessionRecordFor(pid)?.name;
   return typeof n === "string" ? n.trim() : "";
 }
+
+/** The Claude conversation id claude process `pid` is on NOW, read from its
+ * session record; "" when unknown. The id a console registered with goes stale
+ * when its conversation changes (`/resume`, `/clear`), so the LEADER re-reads
+ * it before matching an answer or a reply to a console. */
+export function claudeSessionIdForPid(pid: number): string {
+  const id = readSessionRecordFor(pid)?.sessionId;
+  return typeof id === "string" ? id.trim() : "";
+}

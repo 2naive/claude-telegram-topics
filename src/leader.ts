@@ -79,7 +79,7 @@ import {
 import { hasGfmTable, normalizeTablesForRich, mdToTelegram, splitTelegram } from "./format.ts";
 import { focusConsole } from "./focus.ts";
 import { stopSession, type StopOutcome } from "./exit.ts";
-import { finTurnMatches, pickCommandTarget } from "./routing.ts";
+import { currentConversationId, finTurnMatches, pickCommandTarget } from "./routing.ts";
 import { mirrorChunks, type MirrorIO } from "./mirror.ts";
 import { apiRetry } from "./tgretry.ts";
 import {
@@ -92,7 +92,7 @@ import {
   discoverLaunchable,
 } from "./spawn.ts";
 import { existsSync } from "node:fs";
-import { aliveConsolePidsFor, sessionNameForPid } from "./project.ts";
+import { aliveConsolePidsFor, claudeSessionIdForPid, sessionNameForPid } from "./project.ts";
 import { loadHeld, persistHeld, flushHeld } from "./held.ts";
 import { log } from "./log.ts";
 
@@ -939,7 +939,7 @@ function finTurnEnded(project: string, claudeSessionId: string | undefined, inbo
     const live = topicSessions.get(s.topicId)?.size ?? 0;
     if (
       !finTurnMatches(
-        { mid: p.mid, armedAt: p.armedAt, claudeSessionId: s.claudeSessionId, soleSession: live === 1 },
+        { mid: p.mid, armedAt: p.armedAt, claudeSessionId: currentClaudeSessionId(s), soleSession: live === 1 },
         { claudeSessionId, inboundMids, now: Date.now() },
       )
     ) {
@@ -1468,6 +1468,22 @@ function initBot(): void {
   });
 }
 
+// The Claude conversation id session `s` is on now. A console reports its id
+// once, at registration; `/resume` or `/clear` then moves it to another
+// conversation and the registered id no longer matches what its Stop hook
+// sends — on a topic with 2+ consoles its answers were tracked to nobody and
+// every reply to them fanned out. The session record is the source of truth,
+// so re-read it (and keep the registered id when the record is unreadable).
+function currentClaudeSessionId(s: Session): string | undefined {
+  if (s.pid === undefined) return s.claudeSessionId;
+  const now = currentConversationId(s.claudeSessionId, claudeSessionIdForPid(s.pid));
+  if (now !== s.claudeSessionId) {
+    log("session.conversation.changed", { sid: s.id, project: s.project });
+    s.claudeSessionId = now;
+  }
+  return s.claudeSessionId;
+}
+
 // Bot-sent message bookkeeping (topic for reaction routing, owning session for
 // reply/tap routing, button labels) lives in sent.ts — one record per message,
 // persisted so it survives leader hand-offs.
@@ -1479,6 +1495,7 @@ function initBot(): void {
 // it again (pickReplyOwner). No live match degrades to topic fan-out instead
 // of routing into a dead queue.
 function ownerSession(messageId: number): string | undefined {
+  for (const x of sessions.values()) currentClaudeSessionId(x);
   return pickReplyOwner(
     {
       sessionId: sessionForSentMessage(messageId),
@@ -1794,10 +1811,10 @@ function notifyMirrorGap(topicId: number, sent: number, total: number): void {
 function mirrorOwnerSid(topicId: number, claudeSessionId?: string): string | undefined {
   const set = topicSessions.get(topicId);
   if (!set || set.size === 0) return undefined;
-  const members = [...set].map((sid) => ({
-    sid,
-    claudeSessionId: sessions.get(sid)?.claudeSessionId,
-  }));
+  const members = [...set].map((sid) => {
+    const s = sessions.get(sid);
+    return { sid, claudeSessionId: s ? currentClaudeSessionId(s) : undefined };
+  });
   return pickMirrorOwner(members, claudeSessionId);
 }
 
