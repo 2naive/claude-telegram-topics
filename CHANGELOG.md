@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.2 — 2026-12-23
+
+- **Answers reach Telegram again from a console with a very large
+  transcript.** The Stop hook read the whole transcript to rebuild the turn.
+  One console's transcript had grown to 2.19 GB; past 2 GiB Bun does not throw,
+  it panics (`integer does not fit in destination type`), so the hook died
+  before posting and every answer of that console silently stayed in the
+  terminal. The hook now reads only the end of the file — 1 MiB, widened
+  fourfold until it holds the start of the turn, 256 MiB at most
+  (`src/transcripttail.ts`). On that transcript: 6 ms instead of a crash, same
+  text. Hooks load when a console starts: a console opened before this version
+  keeps the old hook until it is restarted.
+
 ## 0.23.1 — 2026-12-23
 
 - **A reply reaches one console again after that console changed

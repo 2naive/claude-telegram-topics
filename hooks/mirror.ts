@@ -15,9 +15,9 @@
 // localhost POST (the leader sends to Telegram asynchronously), retried on a
 // timeout (see post.ts), always exits 0 — it must never fail a turn.
 
-import { readFileSync } from "node:fs";
 import { keyFromCwd } from "../src/projectkey.ts";
 import { finalAnswerText, turnInboundIds } from "../src/transcript.ts";
+import { readTurnTail } from "../src/transcripttail.ts";
 import { postToLeader } from "./post.ts";
 
 async function readStdin(): Promise<string> {
@@ -48,13 +48,11 @@ async function main(): Promise<void> {
   let inboundMids: number[] = [];
   try {
     let jsonl: string | undefined;
-    const read = (): string => (jsonl ??= readFileSync(transcriptPath, "utf8"));
+    const read = (): string => (jsonl ??= readTurnTail(transcriptPath));
     // Reconstruct the whole turn from the transcript, with the payload backfilling
-    // the final block (see finalAnswerText). Whole-file read: transcripts are JSONL
-    // and typically small; a very long incident session makes this heavier, but it
-    // stays well within the hook budget, and a bounded tail read is unsafe — a
-    // huge mid-turn tool_result (e.g. a packet capture) could push the turn
-    // boundary out of a fixed window and leak a prior turn's text.
+    // the final block (see finalAnswerText). Only the END of the file is read,
+    // widened until it holds the turn's start (see transcripttail.ts): a
+    // whole-file read crashed Bun outright on a transcript past 2 GiB.
     text = finalAnswerText(input.last_assistant_message, read);
     inboundMids = turnInboundIds(read());
   } catch {

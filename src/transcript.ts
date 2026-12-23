@@ -73,6 +73,25 @@ export function turnTextBlocks(jsonl: string): string[] {
   return blocks;
 }
 
+/** Whether `jsonl` contains the current turn's boundary — a real user prompt.
+ * Lets a reader that took only the END of a transcript know it has the whole
+ * turn (see transcripttail.ts). */
+export function holdsTurnStart(jsonl: string): boolean {
+  const lines = jsonl.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    // Cheap pre-filter: only `user` entries can be a boundary.
+    if (!line || !line.includes('"user"')) continue;
+    try {
+      const e = JSON.parse(line) as { type?: unknown; message?: { content?: unknown } };
+      if (e?.type === "user" && isRealUserPrompt(e.message?.content)) return true;
+    } catch {
+      // a partially-written line — skip it
+    }
+  }
+  return false;
+}
+
 // The single last assistant text block of the current turn (a primitive, kept for
 // callers/tests that want only the concluding block). "" when the turn produced
 // no text.
