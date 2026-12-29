@@ -33,7 +33,7 @@ export function resolvePort(): number {
 
 // Whether the channel is set up on this machine — a token in the environment or
 // a channel .env. Without either no leader can exist, so a refused connection
-// is final and not worth a retry (on Windows each refused connect costs ~2 s).
+// is final and not worth a retry (a refused connect can take up to ~2 s).
 // With either, a refused connection may be transient (see post.ts) and the
 // hooks insist.
 export function channelConfigured(): boolean {

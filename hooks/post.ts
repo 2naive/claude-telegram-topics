@@ -13,16 +13,16 @@
 // failure was taken for "no leader" and dropped. Reproduced afterwards on the
 // same machine (a connection filter holds a new process's first loopback
 // connection for 1.3–2.2 s): a fresh process's first connect to a LISTENING
-// test port came back ConnectionRefused after 2.2 s, and the next attempt
-// connected in 3 ms. A refused connection is therefore no proof that nobody
-// listens.
+// test port came back ConnectionRefused after 2.2 s, and its next attempt
+// connected within 60 ms. A refused connection is therefore no proof that
+// nobody listens.
 //
 // So every failure is retried and a final loss is recorded with its error.
 // The one exception is a REFUSED connection without `insist`: where no leader
 // can exist (the channel is not set up — a plain `claude` session with the
 // plugin merely installed) retrying would tax every prompt and every Stop for
-// nothing, each refused connect costing ~2 s on Windows. Callers set `insist`
-// where the channel is set up (see channelConfigured in port.ts).
+// nothing — a refused connect took from 50 ms to 1.9 s there. Callers set
+// `insist` where the channel is set up (see channelConfigured in port.ts).
 //
 // A request that failed on our side may still have reached the leader, so a
 // retry can deliver twice. Both endpoints tolerate that: `/activity` states are

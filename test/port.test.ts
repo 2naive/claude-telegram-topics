@@ -1,6 +1,6 @@
 // The hooks retry a refused connection only where the channel is set up: with
-// no token and no channel .env no leader can exist, and each refused connect
-// costs ~2 s on Windows.
+// no token and no channel .env no leader can exist, and a refused connect can
+// take up to ~2 s.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

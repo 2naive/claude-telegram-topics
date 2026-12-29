@@ -9,8 +9,8 @@
   only a timeout and took every other failure for "no leader running".
   Reproduced on that machine, where a connection filter holds a new process's
   first loopback connection for 1.3–2.2 s: a fresh process's first connect to a
-  listening test port came back `ConnectionRefused` after 2.2 s; the next
-  attempt connected in 3 ms. The hooks now retry every failure and record a final loss
+  listening test port came back `ConnectionRefused` after 2.2 s; its next
+  attempt connected within 60 ms. The hooks now retry every failure and record a final loss
   with its error (`hook.post.lost` / `hook.post.retried` in `client.log` carry
   `error`). A refused connection is retried wherever the channel is set up (a
   bot token in the environment or a channel `.env`); a machine with the plugin
