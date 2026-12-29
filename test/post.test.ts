@@ -1,6 +1,8 @@
-// The hooks' POST to the leader must survive a briefly unresponsive leader and
-// must record a loss. Live incident: one 2 s attempt, swallowed error — a
-// finished answer never reached Telegram and nothing said why.
+// The hooks' POST to the leader must survive a briefly unreachable leader and
+// must record a loss. Live incidents: one 2 s attempt, swallowed error — a
+// finished answer never reached Telegram and nothing said why; later, a
+// connection that failed without timing out was taken for "no leader" and the
+// answer was dropped again, unlogged.
 import { describe, expect, test } from "bun:test";
 import { postToLeader, type PostDeps } from "../hooks/post.ts";
 
@@ -10,10 +12,18 @@ function timeoutError(): Error {
   return e;
 }
 
+// The shapes Bun's fetch really throws (probed on 1.3.12): a plain Error whose
+// `code` names the failure.
 function refused(): Error {
-  const e = new Error("connect ECONNREFUSED");
-  e.name = "ConnectionRefused";
-  return e;
+  return Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), {
+    code: "ConnectionRefused",
+  });
+}
+
+function reset(): Error {
+  return Object.assign(new Error("The socket connection was closed unexpectedly."), {
+    code: "ECONNRESET",
+  });
 }
 
 function harness(results: Array<"ok" | Error>) {
@@ -78,6 +88,40 @@ describe("postToLeader", () => {
     expect(h.calls.length).toBe(1);
     expect(h.sleeps).toEqual([]);
     expect(h.logs).toEqual([]);
+  });
+
+  test("a connection that breaks without timing out is retried too", async () => {
+    const h = harness([reset(), "ok"]);
+    const r = await postToLeader("/mirror", { project: "p", text: "hi" }, OPTS, h.deps);
+    expect(r).toEqual({ ok: true, attempts: 2 });
+    expect(h.calls[1]!.body).toBe(h.calls[0]!.body);
+    expect(h.logs).toEqual([
+      { event: "hook.post.retried", detail: { path: "/mirror", project: "p", attempts: 2, error: "ECONNRESET" } },
+    ]);
+  });
+
+  test("a loss names the error that caused it", async () => {
+    const h = harness([reset(), reset(), timeoutError()]);
+    const r = await postToLeader("/mirror", { project: "p", text: "hi" }, OPTS, h.deps);
+    expect(r).toEqual({ ok: false, attempts: 3, error: "TimeoutError" });
+    expect(h.logs.length).toBe(1);
+    expect(h.logs[0]!.detail).toMatchObject({ path: "/mirror", attempts: 3, error: "TimeoutError" });
+  });
+
+  test("insist: a refused connection is retried — the leader may be handing over", async () => {
+    const h = harness([refused(), "ok"]);
+    const r = await postToLeader("/mirror", { project: "p", text: "hi" }, { ...OPTS, insist: true }, h.deps);
+    expect(r).toEqual({ ok: true, attempts: 2 });
+    expect(h.sleeps.length).toBe(1);
+    expect(h.logs.map((l) => l.event)).toEqual(["hook.post.retried"]);
+  });
+
+  test("insist: a port that stays closed is recorded as a loss", async () => {
+    const h = harness([refused(), refused(), refused()]);
+    const r = await postToLeader("/mirror", { project: "p", text: "hi" }, { ...OPTS, insist: true }, h.deps);
+    expect(r).toEqual({ ok: false, attempts: 3, error: "ConnectionRefused" });
+    expect(h.logs.map((l) => l.event)).toEqual(["hook.post.lost"]);
+    expect(h.logs[0]!.detail).toMatchObject({ error: "ConnectionRefused", chars: 2 });
   });
 
   test("attempts: 1 never retries", async () => {

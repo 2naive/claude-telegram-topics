@@ -3,7 +3,7 @@
 // Mirrors config.ts precedence without importing it (config.ts has load-time
 // side effects unwanted in a per-tool hook). Shared by the activity and mirror
 // hooks.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -29,4 +29,18 @@ export function resolvePort(): number {
     // no .env — fall through to the default
   }
   return 8787;
+}
+
+// Whether the channel is set up on this machine — a token in the environment or
+// a channel .env. Without either no leader can exist, so a refused connection
+// is final and not worth a retry (on Windows each refused connect costs ~2 s).
+// With either, a refused connection may be transient (see post.ts) and the
+// hooks insist.
+export function channelConfigured(): boolean {
+  if (process.env.TELEGRAM_BOT_TOKEN?.trim()) return true;
+  try {
+    return existsSync(join(resolveStateDir(), ".env"));
+  } catch {
+    return false;
+  }
 }

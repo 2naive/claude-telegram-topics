@@ -81,6 +81,7 @@ import { focusConsole } from "./focus.ts";
 import { stopSession, type StopOutcome } from "./exit.ts";
 import { currentConversationId, finTurnMatches, pickCommandTarget } from "./routing.ts";
 import { mirrorChunks, type MirrorIO } from "./mirror.ts";
+import { createMirrorWatch } from "./mirrorwatch.ts";
 import { apiRetry } from "./tgretry.ts";
 import {
   autostartEnabled,
@@ -544,6 +545,7 @@ const FAILURE_NOTICE_COOLDOWN_MS = 20_000;
 const lastFailureNotice = new Map<number, number>();
 function notifyTurnFailed(project: string): void {
   setActivity(project, "idle"); // the turn is over; the session now awaits a retry
+  mirrorWatch.answered(project); // no answer is coming — the alert below says why
   const topicId = projectTopicId(project);
   if (topicId === undefined) return;
   const now = Date.now();
@@ -1134,7 +1136,7 @@ async function handleCommand(
       s.soloMids.add(commandMid);
       deliverToSession(s.id, { type: "message", from: "telegram", text: "fin", messageId: commandMid, ts: Date.now() });
       startTyping(topicId);
-      beginTurn(project);
+      beginTelegramTurn(project);
       log("session.fincmd", { project, sid: s.id, mid: commandMid });
       await say(`🏁 Sent \`fin\` to «${sessionLabel(s)}» — it will be closed when it has finished.`);
       return true;
@@ -1338,7 +1340,7 @@ function initBot(): void {
       // (the Stop hook still returns it to ready). No-op if the topic is unmapped.
       const proj = projectForTopic(topicId);
       if (proj) {
-        beginTurn(proj);
+        beginTelegramTurn(proj);
         checkHookless(proj, topicId); // warn if this session has no auto-mirror
       }
     }
@@ -1443,6 +1445,11 @@ function initBot(): void {
     log("inbound.callback", { mid: msg.message_id, data, owner: owner ?? "fan" });
     if (owner) deliverToSession(owner, inbound);
     else deliver(msg.message_thread_id, inbound);
+    // The tap starts a turn that owes the topic an answer, like a message does.
+    if (owner || (topicSessions.get(msg.message_thread_id)?.size ?? 0) > 0) {
+      const proj = projectForTopic(msg.message_thread_id);
+      if (proj) mirrorWatch.expect(proj);
+    }
   });
 
   bot.on("message_reaction", (ctx) => {
@@ -1719,6 +1726,50 @@ function beginTurn(project: string): void {
 // Cooldown for the "mirror incomplete" notice, so a persistent outage does not
 // itself flood the topic.
 const lastMirrorNotice = new Map<number, number>();
+
+// A Telegram-driven turn ended (`idle`) and no answer followed — neither a
+// mirror post nor a message the session sent itself (see mirrorwatch.ts). The
+// grace period outlasts the mirror hook's retries: three 6 s attempts, ~19 s.
+const MIRROR_MISSING_GRACE_MS = 30_000;
+const mirrorWatch = createMirrorWatch({
+  graceMs: MIRROR_MISSING_GRACE_MS,
+  onMissing: (project) => notifyMirrorMissing(project),
+});
+
+function notifyMirrorMissing(project: string): void {
+  const topicId = projectTopicId(project);
+  if (topicId === undefined) return;
+  // With several consoles on the topic the `idle` of one says nothing about the
+  // others — the answer may still be coming from another console. Log only.
+  const live = topicSessions.get(topicId)?.size ?? 0;
+  const now = Date.now();
+  const notified =
+    live <= 1 && now - (lastMirrorNotice.get(topicId) ?? 0) >= FAILURE_NOTICE_COOLDOWN_MS;
+  log("mirror.missing", { project, sessions: live, notified });
+  if (!notified) return;
+  lastMirrorNotice.set(topicId, now);
+  void bot.api
+    .sendMessage(
+      GROUP_CHAT_ID,
+      "⚠️ The turn ended, but its answer did not reach this topic — read it in the console.",
+      { message_thread_id: topicId },
+    )
+    .catch(() => {});
+}
+
+// A turn started from Telegram (a message, a drained held message, /fin): the
+// topic is owed its answer.
+function beginTelegramTurn(project: string): void {
+  beginTurn(project);
+  mirrorWatch.expect(project);
+}
+
+// The session sent something to the topic itself this turn: the auto-mirror
+// stands down, and the topic has its answer.
+function markSpoke(project: string): void {
+  spokeThisTurn.add(project);
+  mirrorWatch.answered(project);
+}
 
 // Projects whose session has ever reported an activity ping or a mirror POST —
 // i.e. its plugin is new enough to carry the working/idle + auto-mirror hooks.
@@ -2077,7 +2128,10 @@ async function handle(req: Request): Promise<Response> {
       clearPendingConfirm(project);
       if (state === "failed") notifyTurnFailed(project);
       else if (state === "start") beginTurn(project); // turn boundary (UserPromptSubmit)
-      else setActivity(project, state === "idle" ? "idle" : "working");
+      else {
+        setActivity(project, state === "idle" ? "idle" : "working");
+        if (state === "idle") mirrorWatch.turnEnded(project); // its /mirror is due
+      }
     }
     return json({ ok: true });
   }
@@ -2095,6 +2149,7 @@ async function handle(req: Request): Promise<Response> {
     };
     if (project) {
       markHooked(project); // a mirror POST proves the hook is present
+      mirrorWatch.answered(project); // the turn's answer arrived (or it had none to give)
       lastActivityAt.set(project, Date.now());
       clearPendingConfirm(project); // a completed turn certainly consumed inbound
     }
@@ -2205,7 +2260,7 @@ async function handle(req: Request): Promise<Response> {
       // killed by its timeout, and `spokeThisTurn` is keyed by PROJECT — a
       // previous session's send_message would otherwise stand the mirror down
       // for this session's first answer (phone shows 🟢, no reply).
-      if (held.msgs.length > 0) beginTurn(project);
+      if (held.msgs.length > 0) beginTelegramTurn(project);
     }
     // A registration keyed to the config dir is almost always the process.cwd()
     // fallback (identity race), not a real project — the client self-heals by
@@ -2235,12 +2290,12 @@ async function handle(req: Request): Promise<Response> {
 
   try {
     if (path === "/send") {
-      spokeThisTurn.add(s.project); // the session spoke — the auto-mirror stands down
+      markSpoke(s.project); // the session spoke — the auto-mirror stands down
       const id = await sendText(s, String(body.text ?? ""), body.options as string[] | undefined);
       return json({ messageId: id });
     }
     if (path === "/sendFile") {
-      spokeThisTurn.add(s.project);
+      markSpoke(s.project);
       const filePath = String(body.path);
       // Never upload channel state (the .env holds the token) even if asked —
       // the client-side guard alone would not protect a rogue local caller.
@@ -2265,7 +2320,7 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true });
     }
     if (path === "/edit") {
-      spokeThisTurn.add(s.project); // managing its own Telegram message — mirror stands down
+      markSpoke(s.project); // managing its own Telegram message — mirror stands down
       const messageId = Number(body.messageId);
       if (topicForSentMessage(messageId) !== s.topicId) {
         return json({ error: "message not in this session's topic" }, 403);
@@ -2672,6 +2727,7 @@ export function stopLeader(): void {
   for (const t of statusTimers.values()) clearTimeout(t.timer);
   statusTimers.clear();
   activityTracker.dispose();
+  mirrorWatch.dispose();
   for (const t of hooklessTimers.values()) clearTimeout(t);
   hooklessTimers.clear();
   for (const p of pendingConfirm.values()) clearTimeout(p.timer);

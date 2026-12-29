@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.23.3 — 2026-12-29
+
+- **An answer is no longer lost when the hook's connection to the leader is
+  refused or reset.** A console answered a Telegram message, the leader got
+  the turn's `idle`, and the `/mirror` request with the answer never arrived:
+  the topic turned 🟢 with no reply and nothing was logged. The hooks retried
+  only a timeout and took every other failure for "no leader running".
+  Reproduced on that machine, where a connection filter holds a new process's
+  first loopback connection for 1.3–2.2 s: a fresh process's first connect to a
+  listening test port came back `ConnectionRefused` after 2.2 s; the next
+  attempt connected in 3 ms. The hooks now retry every failure and record a final loss
+  with its error (`hook.post.lost` / `hook.post.retried` in `client.log` carry
+  `error`). A refused connection is retried wherever the channel is set up (a
+  bot token in the environment or a channel `.env`); a machine with the plugin
+  merely installed still fails at once and stays silent. Applies to the mirror
+  and to the turn-boundary signals (`start`, `idle`, `failed`).
+- **The topic says so when a turn ends without its answer.** A Telegram
+  message (or a tapped button) routed to a console means the turn owes the
+  topic an answer. If the turn ends and neither a mirror nor a message sent by
+  the session arrives within 30 s, the leader posts "⚠️ The turn ended, but its
+  answer did not reach this topic — read it in the console." and logs
+  `mirror.missing` (`src/mirrorwatch.ts`). With several consoles on one topic
+  it only logs.
+- Hooks load when a console starts: a console opened before this version keeps
+  the old hooks until it is restarted. The notice needs a 0.23.3 leader.
+
 ## 0.23.2 — 2026-12-23
 
 - **Answers reach Telegram again from a console with a very large

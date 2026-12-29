@@ -13,11 +13,12 @@
 // finalAnswerText), with the Stop payload's last_assistant_message used only to
 // backfill the final block when the JSONL write lags behind Stop. Does a bounded
 // localhost POST (the leader sends to Telegram asynchronously), retried on a
-// timeout (see post.ts), always exits 0 — it must never fail a turn.
+// failure (see post.ts), always exits 0 — it must never fail a turn.
 
 import { keyFromCwd } from "../src/projectkey.ts";
 import { finalAnswerText, turnInboundIds } from "../src/transcript.ts";
 import { readTurnTail } from "../src/transcripttail.ts";
+import { channelConfigured } from "./port.ts";
 import { postToLeader } from "./post.ts";
 
 async function readStdin(): Promise<string> {
@@ -68,13 +69,17 @@ async function main(): Promise<void> {
   // Forward the Claude conversation id so the leader can attribute this answer to
   // the sending session (reply routing) when several consoles share a topic.
   const claudeSessionId = input.session_id?.trim() || undefined;
-  // Three 6 s attempts: a leader that is briefly unresponsive must not cost the
-  // user the answer. A retry of a request the leader did receive is harmless:
-  // the leader drops a mirror whose text repeats the last one of the turn.
+  // Three 6 s attempts, whatever the failure: a leader that is briefly
+  // unreachable must not cost the user the answer. `insist` retries a refused
+  // connection too — it can be transient even with a live leader (post.ts) —
+  // but only where the channel is set up, so a machine that never runs a
+  // leader does not pay three refused connects on every Stop. A retry of a
+  // request the leader did receive is harmless: the leader drops a mirror
+  // whose text repeats the last one of the turn.
   await postToLeader(
     "/mirror",
     { project, text, claudeSessionId, inboundMids },
-    { attempts: 3, timeoutMs: 6000 },
+    { attempts: 3, timeoutMs: 6000, insist: channelConfigured() },
   );
 }
 

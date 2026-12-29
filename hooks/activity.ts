@@ -24,6 +24,7 @@
 // start).
 
 import { keyFromCwd } from "../src/projectkey.ts";
+import { channelConfigured } from "./port.ts";
 import { postToLeader } from "./post.ts";
 
 const STATES = new Set(["start", "idle", "failed", "working"]);
@@ -40,12 +41,15 @@ async function main(): Promise<void> {
   // 6 s per attempt, not 300 ms: a connection filter on the machine (live:
   // Portmaster) adds 185–270 ms to every NEW loopback connection, and at 300 ms
   // a third of the `idle` signals were dropped — topics stayed on ⏳ after the
-  // turn. Turn-boundary signals get a second attempt on a timeout; the
-  // `working` heartbeat does not — the next tool call sends another.
+  // turn. Turn-boundary signals get a second attempt on a failure — a refused
+  // connection included where the channel is set up, since it can be transient
+  // (post.ts); the `working` heartbeat does not — the next tool call sends
+  // another.
+  const boundary = state !== "working";
   await postToLeader(
     "/activity",
     { project, state },
-    { attempts: state === "working" ? 1 : 2, timeoutMs: 6000 },
+    { attempts: boundary ? 2 : 1, timeoutMs: 6000, insist: boundary && channelConfigured() },
   );
 }
 
