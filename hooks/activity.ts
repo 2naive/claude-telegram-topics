@@ -5,7 +5,9 @@
 // console-driven turns.
 //
 // Wired (hooks/hooks.json): UserPromptSubmit -> "start" (turn boundary — the
-// leader resets its "spoke this turn" flag and marks working); PreToolUse ->
+// leader resets this console's "spoke this turn" flag and marks working; the
+// hook names the console by the conversation id of its payload, so the start
+// of one console's turn does not reset another console on the topic); PreToolUse ->
 // "working" (re-arms the leader's working-TTL through long turns); Stop ->
 // "idle"; StopFailure -> "failed" (an API error aborted the turn — Stop and
 // StopFailure are mutually exclusive, so this cleanly flags a failed turn).
@@ -26,6 +28,7 @@
 import { keyFromCwd } from "../src/projectkey.ts";
 import { channelConfigured } from "./port.ts";
 import { postToLeader } from "./post.ts";
+import { readStdin, sessionIdOf } from "./stdin.ts";
 
 const STATES = new Set(["start", "idle", "failed", "working"]);
 
@@ -46,9 +49,13 @@ async function main(): Promise<void> {
   // (post.ts); the `working` heartbeat does not — the next tool call sends
   // another.
   const boundary = state !== "working";
+  // Only `start` needs to say which console it is (see the header). The read
+  // is bounded: without the id the leader starts the turn for the whole
+  // project, as it did before 0.23.4, and a prompt must never wait on stdin.
+  const claudeSessionId = state === "start" ? sessionIdOf(await readStdin(1000)) : undefined;
   await postToLeader(
     "/activity",
-    { project, state },
+    { project, state, claudeSessionId },
     { attempts: boundary ? 2 : 1, timeoutMs: 6000, insist: boundary && channelConfigured() },
   );
 }

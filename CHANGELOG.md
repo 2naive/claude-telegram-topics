@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.23.4 — 2026-12-30
+
+- **One console's own message no longer costs another console its answer.**
+  Two consoles shared a topic. One sent an interim message by hand
+  (`send_message`); seven seconds later the other ended its turn, its answer
+  reached the leader — and the leader dropped it (`mirror … skipped: true`).
+  The "this console spoke for itself this turn, the mirror stands down" flag
+  was kept per project, so any console's message stood down every console's
+  mirror until the next turn start. Two answers of one console were lost that
+  way within 30 hours. The flag, and the "same text already mirrored" check, are
+  now kept per console (`src/turnledger.ts`): a mirror stands down only when
+  the console it came from spoke itself; a mirror the leader cannot attribute
+  is posted — a possible repeat beats a lost answer. The `mirror` log line
+  names the console (`sid`). Leader-side: it applies to consoles that are
+  already open once a 0.23.4 leader runs.
+- **The start of one console's turn no longer resets another console.** The
+  `start` hook now sends the conversation id of its payload, and a Telegram
+  reply starts the turn only of the console it went to, so a console that
+  posted its own message is not mirrored a second time because a sibling
+  began a turn. A start hook older than this version names no console and
+  still resets the whole project. Hooks load when a console starts: a console
+  opened before this version keeps the old hook until it is restarted.
+
 ## 0.23.3 — 2026-12-29
 
 - **An answer is no longer lost when the hook's connection to the leader is

@@ -279,6 +279,28 @@ export function pickMirrorOwner(
 }
 
 /**
+ * Which console a hook's signal (a mirror, a turn start) came from, for the
+ * per-console "spoke this turn" state. Stricter than pickMirrorOwner: a lone
+ * console whose conversation id is KNOWN and differs from the signal's is not
+ * the sender — the signal came from a console that is not registered (its
+ * Telegram link died, its hooks still run), and the lone console's own
+ * messages must not stand that console's mirror down. A lone console is still
+ * assumed when either id is unknown. Pure.
+ */
+export function pickSpeaker(
+  members: { sid: string; claudeSessionId?: string }[],
+  claudeSessionId?: string,
+): string | undefined {
+  if (claudeSessionId) {
+    const m = members.find((x) => x.claudeSessionId === claudeSessionId);
+    if (m) return m.sid;
+  }
+  if (members.length !== 1) return undefined;
+  const only = members[0]!;
+  return !claudeSessionId || !only.claudeSessionId ? only.sid : undefined;
+}
+
+/**
  * Which LIVE session a reply / button tap / reaction on a bot message belongs
  * to. The recorded sid wins while it is alive. When it is gone (the console
  * was restarted: a new server process registers under a fresh sid with no

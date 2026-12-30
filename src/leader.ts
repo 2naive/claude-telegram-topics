@@ -45,6 +45,7 @@ import {
   parseCallback,
   planRescue,
   pickMirrorOwner,
+  pickSpeaker,
   pickReplyOwner,
   partitionConsoles,
   isServiceMessage,
@@ -82,6 +83,7 @@ import { stopSession, type StopOutcome } from "./exit.ts";
 import { currentConversationId, finTurnMatches, pickCommandTarget } from "./routing.ts";
 import { mirrorChunks, type MirrorIO } from "./mirror.ts";
 import { createMirrorWatch } from "./mirrorwatch.ts";
+import { createTurnLedger } from "./turnledger.ts";
 import { apiRetry } from "./tgretry.ts";
 import {
   autostartEnabled,
@@ -896,6 +898,7 @@ function dropSession(s: Session): void {
   }
   unbindTopic(s.id, s.topicId);
   sessions.delete(s.id);
+  turns.gone(s.id);
 }
 
 /**
@@ -1136,7 +1139,7 @@ async function handleCommand(
       s.soloMids.add(commandMid);
       deliverToSession(s.id, { type: "message", from: "telegram", text: "fin", messageId: commandMid, ts: Date.now() });
       startTyping(topicId);
-      beginTelegramTurn(project);
+      beginTelegramTurn(project, s.id);
       log("session.fincmd", { project, sid: s.id, mid: commandMid });
       await say(`🏁 Sent \`fin\` to «${sessionLabel(s)}» — it will be closed when it has finished.`);
       return true;
@@ -1340,7 +1343,9 @@ function initBot(): void {
       // (the Stop hook still returns it to ready). No-op if the topic is unmapped.
       const proj = projectForTopic(topicId);
       if (proj) {
-        beginTelegramTurn(proj);
+        // A reply goes to one console and starts only its turn; a fanned-out
+        // message starts a turn on every console of the topic.
+        beginTelegramTurn(proj, owner);
         checkHookless(proj, topicId); // warn if this session has no auto-mirror
       }
     }
@@ -1703,24 +1708,28 @@ async function withRecovery<T>(
 // file, an edit) has "spoken" — the Stop auto-mirror then skips, so an
 // interactive turn is not double-posted. Reset at each turn start: the
 // UserPromptSubmit "start" ping for a console turn, inbound routing for a
-// Telegram turn. Keyed by project (the mirror arrives keyed the same way).
-const spokeThisTurn = new Set<string>();
+// Telegram turn. Kept per console (see turnledger.ts): one console's message
+// must not stand down the mirror of another console on the same topic. The
+// ledger also remembers the last text each console mirrored, so a re-fired
+// Stop (stop_hook_active) does not double-post identical text.
+const turns = createTurnLedger();
 
 // Above this many chunks the mirror stops push-flooding the topic: it sends one
 // preview message and attaches the full answer as a .md file (one notification).
 const MIRROR_MAX_CHUNKS = 4;
-// Last text mirrored per project, so a re-fired Stop (stop_hook_active) does not
-// double-post identical text. Cleared at each turn start.
-const lastMirrored = new Map<string, string>();
-
 // A turn is starting for `project`: whatever the session said LAST turn no
 // longer stands the auto-mirror down, a fresh answer may legitimately repeat
 // the previous one, and the badge shows ⏳. Every turn-starting path goes
 // through here — the live inbound route, the held-inbox drain at register and
 // the start hook — so the mirror never hinges on the activity hook alone.
-function beginTurn(project: string): void {
-  spokeThisTurn.delete(project);
-  lastMirrored.delete(project);
+// `sid` names the console whose turn it is. It narrows the reset only on a
+// topic with several consoles; a lone console's turn is the project's, as it
+// always was, and so is a turn nobody can attribute (a start hook older than
+// 0.23.4 names no console).
+function beginTurn(project: string, sid?: string): void {
+  const topicId = projectTopicId(project);
+  const consoles = topicId === undefined ? 0 : (topicSessions.get(topicId)?.size ?? 0);
+  turns.turnStarted(project, consoles > 1 ? sid : undefined);
   setActivity(project, "working");
 }
 // Cooldown for the "mirror incomplete" notice, so a persistent outage does not
@@ -1758,17 +1767,17 @@ function notifyMirrorMissing(project: string): void {
 }
 
 // A turn started from Telegram (a message, a drained held message, /fin): the
-// topic is owed its answer.
-function beginTelegramTurn(project: string): void {
-  beginTurn(project);
+// topic is owed its answer. `sid` — the one console it was delivered to.
+function beginTelegramTurn(project: string, sid?: string): void {
+  beginTurn(project, sid);
   mirrorWatch.expect(project);
 }
 
-// The session sent something to the topic itself this turn: the auto-mirror
+// The session sent something to the topic itself this turn: ITS auto-mirror
 // stands down, and the topic has its answer.
-function markSpoke(project: string): void {
-  spokeThisTurn.add(project);
-  mirrorWatch.answered(project);
+function markSpoke(s: Session): void {
+  turns.spoke(s.project, s.id);
+  mirrorWatch.answered(s.project);
 }
 
 // Projects whose session has ever reported an activity ping or a mirror POST —
@@ -1860,14 +1869,24 @@ function notifyMirrorGap(topicId: number, sent: number, total: number): void {
 // topic owns its mirror unambiguously; two-plus unmatched sessions stay
 // untracked (the reply fans out, exactly the pre-0.20.3 behaviour).
 function mirrorOwnerSid(topicId: number, claudeSessionId?: string): string | undefined {
-  const set = topicSessions.get(topicId);
-  if (!set || set.size === 0) return undefined;
-  const members = [...set].map((sid) => {
+  return pickMirrorOwner(topicMembers(topicId), claudeSessionId);
+}
+
+function topicMembers(topicId: number): { sid: string; claudeSessionId?: string }[] {
+  return [...(topicSessions.get(topicId) ?? [])].map((sid) => {
     const s = sessions.get(sid);
     return { sid, claudeSessionId: s ? currentClaudeSessionId(s) : undefined };
   });
-  return pickMirrorOwner(members, claudeSessionId);
 }
+
+// The registered console a hook's signal came from (pickSpeaker), for the
+// per-console turn state; undefined when it cannot be told.
+function speakerSid(project: string, claudeSessionId?: string): string | undefined {
+  const topicId = projectTopicId(project);
+  if (topicId === undefined) return undefined;
+  return pickSpeaker(topicMembers(topicId), claudeSessionId);
+}
+
 
 // Who answered, when a topic is served by 2+ consoles: «name» (the Claude Code
 // session name — /rename, else derived — re-read from the session record so a
@@ -1890,12 +1909,15 @@ async function mirrorToTopic(
   project: string,
   text: string,
   claudeSessionId?: string,
+  speaker?: string,
 ): Promise<void> {
   let topicId = projectTopicId(project);
   if (topicId === undefined) return;
-  // Idempotent against a re-fired Stop delivering byte-identical text.
-  if (lastMirrored.get(project) === text) return;
-  lastMirrored.set(project, text);
+  // Idempotent against a re-fired Stop delivering byte-identical text. Keyed
+  // by the console the mirror came from, else by its conversation id, so the
+  // check still tells consoles nobody could attribute apart.
+  const who = speaker ?? `conv:${claudeSessionId ?? ""}`;
+  if (!turns.mirrored(project, who, text)) return;
   stopTyping(topicId); // the reply is arriving — drop the "typing" keepalive
 
   // The session this answer came from — its mirrored message(s) are tracked to
@@ -2116,9 +2138,10 @@ async function handle(req: Request): Promise<Response> {
   // no sessionId, so it MUST sit above the sid guard, alongside /health and
   // /register. Loopback-only and unauthenticated, exactly like the rest.
   if (path === "/activity" && req.method === "POST") {
-    const { project, state } = (await req.json().catch(() => ({}))) as {
+    const { project, state, claudeSessionId } = (await req.json().catch(() => ({}))) as {
       project?: string;
       state?: string;
+      claudeSessionId?: unknown;
     };
     log("activity", { project: project ?? "", state: state ?? "" });
     if (project) {
@@ -2127,7 +2150,15 @@ async function handle(req: Request): Promise<Response> {
       lastActivityAt.set(project, Date.now());
       clearPendingConfirm(project);
       if (state === "failed") notifyTurnFailed(project);
-      else if (state === "start") beginTurn(project); // turn boundary (UserPromptSubmit)
+      else if (state === "start") {
+        // Turn boundary (UserPromptSubmit). The start hook names its console
+        // from 0.23.4 on; an older one starts the turn for the whole project.
+        const conversation =
+          typeof claudeSessionId === "string" && claudeSessionId.trim()
+            ? claudeSessionId.trim()
+            : undefined;
+        beginTurn(project, conversation ? speakerSid(project, conversation) : undefined);
+      }
       else {
         setActivity(project, state === "idle" ? "idle" : "working");
         if (state === "idle") mirrorWatch.turnEnded(project); // its /mirror is due
@@ -2153,9 +2184,22 @@ async function handle(req: Request): Promise<Response> {
       lastActivityAt.set(project, Date.now());
       clearPendingConfirm(project); // a completed turn certainly consumed inbound
     }
-    const skipped = !project || !text || !text.trim() || spokeThisTurn.has(project);
-    log("mirror", { project: project ?? "", chars: (text ?? "").length, skipped });
-    if (!skipped) void mirrorToTopic(project!, text!, claudeSessionId);
+    // Stands down only when the console this mirror came from spoke itself.
+    // A mirror nobody can attribute is posted: a possible repeat beats a lost
+    // answer.
+    const speaker = project ? speakerSid(project, claudeSessionId) : undefined;
+    const skipped =
+      !project ||
+      !text ||
+      !text.trim() ||
+      (speaker !== undefined && turns.hasSpoken(project, speaker));
+    log("mirror", {
+      project: project ?? "",
+      chars: (text ?? "").length,
+      skipped,
+      sid: speaker ?? "",
+    });
+    if (!skipped) void mirrorToTopic(project!, text!, claudeSessionId, speaker);
     if (project) finTurnEnded(project, claudeSessionId, inboundMids);
     return json({ ok: true });
   }
@@ -2228,6 +2272,7 @@ async function handle(req: Request): Promise<Response> {
       const pc = pendingConfirm.get(project);
       if (pc && pc.sid === prev) pc.sid = id;
       remapSentSessions(prev, id);
+      turns.moved(prev, id); // what it said this turn still stands its mirror down
       const pf = pendingFin.get(prev);
       if (pf) {
         pendingFin.delete(prev);
@@ -2257,10 +2302,10 @@ async function handle(req: Request): Promise<Response> {
       // The new session is about to process the drained queue — begin the turn
       // here (⏳ + re-arm the auto-mirror; the Stop hook / TTL returns it to 🟢).
       // Can't lean on the start hook: on a cold, starved console start it may be
-      // killed by its timeout, and `spokeThisTurn` is keyed by PROJECT — a
-      // previous session's send_message would otherwise stand the mirror down
-      // for this session's first answer (phone shows 🟢, no reply).
-      if (held.msgs.length > 0) beginTelegramTurn(project);
+      // killed by its timeout, and whatever this console said before it
+      // re-registered would otherwise stand the mirror down for the answer to
+      // the drained messages (phone shows 🟢, no reply).
+      if (held.msgs.length > 0) beginTelegramTurn(project, id);
     }
     // A registration keyed to the config dir is almost always the process.cwd()
     // fallback (identity race), not a real project — the client self-heals by
@@ -2290,12 +2335,12 @@ async function handle(req: Request): Promise<Response> {
 
   try {
     if (path === "/send") {
-      markSpoke(s.project); // the session spoke — the auto-mirror stands down
+      markSpoke(s); // the session spoke — its auto-mirror stands down
       const id = await sendText(s, String(body.text ?? ""), body.options as string[] | undefined);
       return json({ messageId: id });
     }
     if (path === "/sendFile") {
-      markSpoke(s.project);
+      markSpoke(s);
       const filePath = String(body.path);
       // Never upload channel state (the .env holds the token) even if asked —
       // the client-side guard alone would not protect a rogue local caller.
@@ -2320,7 +2365,7 @@ async function handle(req: Request): Promise<Response> {
       return json({ ok: true });
     }
     if (path === "/edit") {
-      markSpoke(s.project); // managing its own Telegram message — mirror stands down
+      markSpoke(s); // managing its own Telegram message — mirror stands down
       const messageId = Number(body.messageId);
       if (topicForSentMessage(messageId) !== s.topicId) {
         return json({ error: "message not in this session's topic" }, 403);

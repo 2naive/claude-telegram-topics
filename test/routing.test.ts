@@ -3,6 +3,7 @@ import {
   isNewerVersion,
   planRescue,
   pickMirrorOwner,
+  pickSpeaker,
   currentConversationId,
   pickReplyOwner,
   partitionConsoles,
@@ -382,6 +383,40 @@ describe("planRescue (dead session's undelivered messages, 0.20.0)", () => {
     const plan = planRescue(orphans, false, isSolo);
     expect(plan.hold).toEqual(orphans);
     expect(plan.reroute).toEqual([]);
+  });
+});
+
+describe("pickSpeaker (whose turn state a hook's signal touches, 0.23.4)", () => {
+  const m = (sid: string, cid?: string) => ({ sid, claudeSessionId: cid });
+
+  test("matches the console by Claude conversation id", () => {
+    const members = [m("s1", "conv-A"), m("s2", "conv-B")];
+    expect(pickSpeaker(members, "conv-B")).toBe("s2");
+    expect(pickSpeaker([m("only", "conv-A")], "conv-A")).toBe("only");
+  });
+
+  test("several consoles and no match: nobody", () => {
+    const members = [m("s1", "conv-A"), m("s2", "conv-B")];
+    expect(pickSpeaker(members, "conv-Z")).toBeUndefined();
+    expect(pickSpeaker(members, undefined)).toBeUndefined();
+    expect(pickSpeaker([m("s1"), m("s2")], "conv-Z")).toBeUndefined();
+  });
+
+  test("a lone console is assumed when either id is unknown", () => {
+    expect(pickSpeaker([m("only")], "conv-Y")).toBe("only");
+    expect(pickSpeaker([m("only", "conv-X")], undefined)).toBe("only");
+    expect(pickSpeaker([m("only")], undefined)).toBe("only");
+  });
+
+  test("a lone console on ANOTHER conversation is not the sender", () => {
+    // The signal came from a console that is not registered (its Telegram link
+    // died, its hooks still run): the registered one's messages must not stand
+    // that console's mirror down.
+    expect(pickSpeaker([m("only", "conv-X")], "conv-Y")).toBeUndefined();
+  });
+
+  test("no consoles: nobody", () => {
+    expect(pickSpeaker([], "conv-A")).toBeUndefined();
   });
 });
 

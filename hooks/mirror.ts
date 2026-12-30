@@ -20,12 +20,7 @@ import { finalAnswerText, turnInboundIds } from "../src/transcript.ts";
 import { readTurnTail } from "../src/transcripttail.ts";
 import { channelConfigured } from "./port.ts";
 import { postToLeader } from "./post.ts";
-
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
-}
+import { readStdin } from "./stdin.ts";
 
 async function main(): Promise<void> {
   const raw = await readStdin().catch(() => "");
