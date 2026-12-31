@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.23.5 — 2026-12-31
+
+- **A reply to a console's answer no longer goes to every console when that
+  console re-registered while the answer was on its way to Telegram.** Two
+  consoles shared a topic. An answer reached the leader; 5 ms later its
+  console re-registered under a new session id (after a failed poll);
+  Telegram confirmed the message 250 ms after that. The leader recorded the
+  message under the id captured before the send — already dead, and already
+  past the remap of that console's messages — and with no conversation id,
+  because it looked that up in the session record that was gone by then. A
+  reply to the message matched no console and fanned out to both. The sent
+  store now remembers re-registrations and files a late record under the id
+  the session goes by now (`src/sent.ts`), for mirrored answers and for
+  messages a console sends itself; the mirror takes the conversation id
+  before the send. Messages already recorded that way stay unattributed.
+  Leader-side: it needs a 0.23.5 leader, not a console restart.
+
 ## 0.23.4 — 2026-12-30
 
 - **One console's own message no longer costs another console its answer.**

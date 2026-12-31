@@ -29,6 +29,27 @@ const SENT_LIMIT = 2000;
 
 let sent = new Map<number, SentRecord>();
 
+// Session ids that have re-registered under a new one (old -> new), newest
+// last. A message is tracked AFTER the await on Telegram; when its console
+// re-registers in that gap, the id captured before the send is already dead
+// and remapSentSessions has already run. Live incident: an answer arrived, its
+// console re-registered 5 ms later, Telegram confirmed 250 ms after that — the
+// record got the dead id, and a reply to that message went to every console on
+// the topic. trackSent follows these so a late record lands on the live id.
+const RENAMES_LIMIT = 512;
+const renames = new Map<string, string>();
+
+/** The id a session goes by now, following its re-registrations. */
+function currentSessionId(sid: string): string {
+  let cur = sid;
+  for (let hops = 0; hops < RENAMES_LIMIT; hops++) {
+    const next = renames.get(cur);
+    if (next === undefined) break;
+    cur = next;
+  }
+  return cur;
+}
+
 // --- persistence ---
 
 // Ownership gate: only the CURRENT leader may touch sent.json. Without it, a
@@ -105,6 +126,7 @@ function isRecord(v: unknown): v is SentRecord {
 export function loadSent(): void {
   owner = true;
   sent = new Map();
+  renames.clear(); // session ids of the previous leader mean nothing here
   try {
     if (!existsSync(SENT_FILE)) return;
     const parsed: unknown = JSON.parse(readFileSync(SENT_FILE, "utf8"));
@@ -129,7 +151,12 @@ export function trackSent(
   rec: { topicId: number; sessionId: string; claudeSessionId?: string; options?: string[] },
 ): void {
   // Drop undefined optionals so they don't serialize as noise.
-  const clean: SentRecord = { topicId: rec.topicId, sessionId: rec.sessionId, at: Date.now() };
+  // The caller's id may predate a re-registration (see `renames`).
+  const clean: SentRecord = {
+    topicId: rec.topicId,
+    sessionId: currentSessionId(rec.sessionId),
+    at: Date.now(),
+  };
   if (rec.claudeSessionId) clean.claudeSessionId = rec.claudeSessionId;
   if (rec.options) clean.options = rec.options;
   sent.set(messageId, clean);
@@ -174,8 +201,18 @@ export function takeOptions(messageId: number): string[] | undefined {
 }
 
 /** Move message ownership from a re-registered session's old id to its new
- * one, so replies and taps on already-sent messages keep routing to it. */
+ * one, so replies and taps on already-sent messages keep routing to it —
+ * including messages still on their way to Telegram, tracked only later. */
 export function remapSentSessions(from: string, to: string): void {
+  if (from === to) return;
+  renames.delete(from); // re-insert: eviction below drops the oldest first
+  renames.set(from, to);
+  if (renames.size > RENAMES_LIMIT) {
+    for (const k of renames.keys()) {
+      if (renames.size <= RENAMES_LIMIT) break;
+      renames.delete(k);
+    }
+  }
   let changed = false;
   for (const rec of sent.values()) {
     if (rec.sessionId === from) {

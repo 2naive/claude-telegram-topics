@@ -1923,12 +1923,18 @@ async function mirrorToTopic(
   // The session this answer came from — its mirrored message(s) are tracked to
   // it so a reply routes back (ownerSession), not fanned out.
   const ownerSid = mirrorOwnerSid(topicId, claudeSessionId);
+  // Its conversation id is taken NOW: by the time Telegram confirms the
+  // message the owner may have re-registered, and its old record is gone —
+  // the message was then tracked with no conversation id at all, and a reply
+  // to it fanned out. The hook's own id is the sender's by definition.
+  const ownerConversation =
+    claudeSessionId || (ownerSid ? sessions.get(ownerSid)?.claudeSessionId : undefined);
   const track = (messageId: number): void => {
     if (ownerSid && topicId !== undefined) {
       trackSent(messageId, {
         topicId,
         sessionId: ownerSid,
-        claudeSessionId: sessions.get(ownerSid)?.claudeSessionId,
+        claudeSessionId: ownerConversation,
       });
     }
   };

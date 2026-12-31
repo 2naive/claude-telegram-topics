@@ -43,6 +43,55 @@ describe("sent store", () => {
     expect(sent.sessionForSentMessage(31)).toBe("other");
   });
 
+  test("a message tracked AFTER its session re-registered lands on the new id", () => {
+    // Live incident: the answer reached the leader, its console re-registered
+    // 5 ms later, Telegram confirmed the message 250 ms after that — the
+    // record kept the dead id and a reply to it went to every console.
+    sent.loadSent();
+    sent.remapSentSessions("old", "new"); // the console re-registers...
+    sent.trackSent(32, { topicId: 1, sessionId: "old", claudeSessionId: "conv-A" }); // ...then Telegram answers
+    expect(sent.sessionForSentMessage(32)).toBe("new");
+    expect(sent.claudeSessionForSentMessage(32)).toBe("conv-A");
+  });
+
+  test("a late record follows a chain of re-registrations", () => {
+    sent.loadSent();
+    sent.remapSentSessions("a", "b");
+    sent.remapSentSessions("b", "c");
+    sent.trackSent(33, { topicId: 1, sessionId: "a" });
+    sent.trackSent(34, { topicId: 1, sessionId: "b" });
+    sent.trackSent(35, { topicId: 1, sessionId: "c" });
+    sent.trackSent(36, { topicId: 1, sessionId: "unrelated" });
+    expect(sent.sessionForSentMessage(33)).toBe("c");
+    expect(sent.sessionForSentMessage(34)).toBe("c");
+    expect(sent.sessionForSentMessage(35)).toBe("c");
+    expect(sent.sessionForSentMessage(36)).toBe("unrelated");
+  });
+
+  test("re-registrations are forgotten when a new leader loads the store", () => {
+    sent.loadSent();
+    sent.remapSentSessions("old", "new");
+    sent.loadSent();
+    sent.trackSent(37, { topicId: 1, sessionId: "old" });
+    expect(sent.sessionForSentMessage(37)).toBe("old");
+  });
+
+  test("a session re-registering as itself is not a rename", () => {
+    sent.loadSent();
+    sent.remapSentSessions("same", "same");
+    sent.trackSent(38, { topicId: 1, sessionId: "same" });
+    expect(sent.sessionForSentMessage(38)).toBe("same");
+  });
+
+  test("only the newest re-registrations are remembered", () => {
+    sent.loadSent();
+    for (let i = 0; i < 600; i++) sent.remapSentSessions(`from-${i}`, `to-${i}`);
+    sent.trackSent(39, { topicId: 1, sessionId: "from-0" }); // long forgotten
+    sent.trackSent(40, { topicId: 1, sessionId: "from-599" });
+    expect(sent.sessionForSentMessage(39)).toBe("from-0");
+    expect(sent.sessionForSentMessage(40)).toBe("to-599");
+  });
+
   test("survives a flush/load round-trip; unflushed writes are the loss bound", () => {
     sent.loadSent();
     sent.trackSent(40, { topicId: 7, sessionId: "s1", options: ["x"] });
